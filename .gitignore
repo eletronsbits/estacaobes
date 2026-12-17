@@ -1,0 +1,7 @@
+# Segredos - nunca subir
+config.h
+
+# Arquivos gerados na compilação
+*.bin
+*.elf
+build/
