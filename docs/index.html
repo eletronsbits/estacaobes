@@ -12,9 +12,60 @@
 <body>
 <h2>Sondagem ECMWF — Boa Esperança do Sul</h2>
 <p id="status">Buscando dados...</p>
+<canvas id="skewt" width="700" height="700"></canvas>
 <table id="tabela"></table>
 
 <script>
+const cv = document.getElementById("skewt");
+const ctx = cv.getContext("2d");
+const ESQ = 60, DIR = 680, TOPO = 20, BASE = 660;
+const P_TOPO = 100, P_BASE = 1000;
+
+function yPressao(p) {
+  const f = Math.log(P_BASE / p) / Math.log(P_BASE / P_TOPO);
+  return BASE - f * (BASE - TOPO);
+}
+function xTemp(t, p) {
+  const inclinacao = (BASE - yPressao(p)) * 0.55;
+  return ESQ + (t + 40) * 6.2 + inclinacao;
+}
+
+function desenharGrade() {
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, 700, 700);
+  ctx.font = "12px monospace";
+
+  for (const p of [1000,925,850,700,600,500,400,300,250,200,150,100]) {
+    const y = yPressao(p);
+    ctx.strokeStyle = "#333";
+    ctx.beginPath(); ctx.moveTo(ESQ, y); ctx.lineTo(DIR, y); ctx.stroke();
+    ctx.fillStyle = "#aaa";
+    ctx.fillText(p, 25, y + 4);
+  }
+
+  for (let t = -80; t <= 40; t += 10) {
+    ctx.strokeStyle = t === 0 ? "#265" : "#1a2a33";
+    ctx.beginPath();
+    ctx.moveTo(xTemp(t, P_BASE), BASE);
+    ctx.lineTo(xTemp(t, P_TOPO), TOPO);
+    ctx.stroke();
+    ctx.fillStyle = "#6aa";
+    ctx.fillText(t + "°", xTemp(t, P_BASE) - 8, BASE + 18);
+  }
+
+  ctx.strokeStyle = "#33261a";
+  for (let theta = 260; theta <= 350; theta += 10) {
+    ctx.beginPath();
+    for (let p = P_BASE; p >= P_TOPO; p -= 10) {
+      const t = theta * Math.pow(p / 1000, 0.286) - 273.15;
+      const x = xTemp(t, p), y = yPressao(p);
+      if (p === P_BASE) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+}
+desenharGrade();
+
 const niveis = [925,850,700,600,500,400,300,250,200,150,100];
 const variaveis = [];
 variaveis.push("temperature_2m", "dew_point_2m", "surface_pressure",
@@ -40,7 +91,7 @@ fetch(url).then(r => r.json()).then(dados => {
   let html = "<tr><th>Pressão (hPa)</th><th>Altura (m)</th>" +
              "<th>Temp (°C)</th><th>Orvalho (°C)</th>" +
              "<th>Vento (km/h)</th><th>Direção (°)</th></tr>";
-    const h = dados.hourly;
+  const h = dados.hourly;
   html += `<tr><td>SFC ${h.surface_pressure[i]}</td>` +
     `<td>${Math.round(dados.elevation)}</td>` +
     `<td>${h.temperature_2m[i]}</td>` +
@@ -48,7 +99,6 @@ fetch(url).then(r => r.json()).then(dados => {
     `<td>${h.wind_speed_10m[i]}</td>` +
     `<td>${h.wind_direction_10m[i]}</td></tr>`;
   for (const n of niveis) {
-   
     html += `<tr><td>${n}</td>` +
       `<td>${h[`geopotential_height_${n}hPa`][i]}</td>` +
       `<td>${h[`temperature_${n}hPa`][i]}</td>` +
