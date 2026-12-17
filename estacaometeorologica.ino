@@ -10,7 +10,7 @@
 #include "AdafruitIO_WiFi.h"
 
 const float ALTITUDE_LOCAL = 488.0;
-const char* VERSAO = "0.3.3";
+const char* VERSAO = "0.3.5";
 
 // Manifesto de atualizacao no GitHub publico
 const char* URL_MANIFESTO =
@@ -39,7 +39,7 @@ bool bmpAtivo = false;
 const int pinoLDR = A0;
 
 unsigned long ultimoEnvio = 0;
-const unsigned long intervaloEnvio = 60000;
+const unsigned long intervaloEnvio = 15000;
 
 bool pedidoAtualizacao = false;
 
@@ -113,8 +113,8 @@ String hostDaUrl(String url) {
 void prepararClienteSeguro(WiFiClientSecure &cliente, String url) {
   cliente.setInsecure();
   String host = hostDaUrl(url);
-  bool mfln = cliente.probeMaxFragmentLength(host.c_str(), 443, 512);
-  cliente.setBufferSizes(mfln ? 512 : 1024, 1024);
+  bool mfln = cliente.probeMaxFragmentLength(host.c_str(), 443, 1024);
+  if (mfln) cliente.setBufferSizes(1024, 1024);
   Serial.print("MFLN ");
   Serial.print(host);
   Serial.print(": ");
@@ -181,7 +181,6 @@ void atualizarNoBootSePedido() {
     prepararClienteSeguro(clienteUpdate, urlFirmware);
     ESPhttpUpdate.setLedPin(LED_BUILTIN, LOW);
     t_httpUpdate_return resultado = ESPhttpUpdate.update(clienteUpdate, urlFirmware);
-
     if (resultado == HTTP_UPDATE_OK) {
       Serial.println("Atualizacao instalada. Reiniciando...");
       delay(1000);
