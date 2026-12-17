@@ -10,7 +10,7 @@
 #include "AdafruitIO_WiFi.h"
 
 const float ALTITUDE_LOCAL = 488.0;
-const char* VERSAO = "0.3.1";
+const char* VERSAO = "0.3.2";
 
 // Manifesto de atualizacao no GitHub publico
 const char* URL_MANIFESTO =
@@ -101,55 +101,111 @@ String extrairJson(String json, String chave) {
   return json.substring(inicio + 1, fim);
 }
 
-void verificarAtualizacao() {
-  feedStatusAtualizacao->save("Verificando...");
-  io->run();
-  delay(500);
+String hostDaUrl(String url) {
+  String host = url;
+  host.replace("https://", "");
+  host.replace("http://", "");
+  int barra = host.indexOf("/");
+  if (barra >= 0) host = host.substring(0, barra);
+  return host;
+}
 
-  WiFiClientSecure cliente;
+void prepararClienteSeguro(WiFiClientSecure &cliente, String url) {
   cliente.setInsecure();
-  cliente.setBufferSizes(1024, 1024);
+  String host = hostDaUrl(url);
+  bool mfln = cliente.probeMaxFragmentLength(host.c_str(), 443, 512);
+  cliente.setBufferSizes(mfln ? 512 : 4096, 512);
+  Serial.print("MFLN ");
+  Serial.print(host);
+  Serial.print(": ");
+  Serial.println(mfln ? "sim" : "nao");
+  Serial.print("Heap livre: ");
+  Serial.println(ESP.getFreeHeap());
+}
+
+bool baixarManifesto(String &versaoNova, String &urlFirmware) {
+  WiFiClientSecure cliente;
+  prepararClienteSeguro(cliente, URL_MANIFESTO);
   HTTPClient http;
+  http.setTimeout(15000);
   http.begin(cliente, URL_MANIFESTO);
   int codigo = http.GET();
   if (codigo != 200) {
-    feedStatusAtualizacao->save("Erro ao buscar manifesto: " + String(codigo));
+    Serial.print("Erro ao buscar manifesto: ");
+    Serial.println(codigo);
     http.end();
-    return;
+    return false;
   }
   String manifesto = http.getString();
   http.end();
-
-  String versaoNova = extrairJson(manifesto, "versao");
-  String urlFirmware = extrairJson(manifesto, "url");
+  versaoNova = extrairJson(manifesto, "versao");
+  urlFirmware = extrairJson(manifesto, "url");
   Serial.println("Manifesto: versao " + versaoNova);
+  return versaoNova != "" && urlFirmware != "";
+}
 
-  if (versaoNova == "" || urlFirmware == "") {
-    feedStatusAtualizacao->save("Manifesto invalido");
+// Roda logo no boot, antes de conectar ao Adafruit IO.
+// Assim o download usa a memoria toda, sem outra conexao TLS disputando.
+void atualizarNoBootSePedido() {
+  if (!LittleFS.exists("/atualizar.flag")) return;
+  LittleFS.remove("/atualizar.flag");
+
+  Serial.println("Pedido de atualizacao encontrado. Conectando ao Wi-Fi...");
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(credRede.c_str(), credSenha.c_str());
+  unsigned long inicio = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - inicio < 30000) {
+    delay(250);
+    Serial.print(".");
+  }
+  Serial.println();
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("Wi-Fi nao conectou para atualizar.");
     return;
   }
 
+  String versaoNova, urlFirmware;
+  if (!baixarManifesto(versaoNova, urlFirmware)) return;
   if (compararVersoes(versaoNova, VERSAO) <= 0) {
-    feedStatusAtualizacao->save("Ja esta na versao mais nova: " + String(VERSAO));
+    Serial.println("Ja esta na versao mais nova: " + String(VERSAO));
     return;
   }
 
-  feedStatusAtualizacao->save("Atualizando para " + versaoNova + "...");
+  for (int tentativa = 1; tentativa <= 3; tentativa++) {
+    Serial.print("Baixando firmware ");
+    Serial.print(versaoNova);
+    Serial.print(", tentativa ");
+    Serial.println(tentativa);
+
+    WiFiClientSecure clienteUpdate;
+    prepararClienteSeguro(clienteUpdate, urlFirmware);
+    ESPhttpUpdate.setLedPin(LED_BUILTIN, LOW);
+    t_httpUpdate_return resultado = ESPhttpUpdate.update(clienteUpdate, urlFirmware);
+
+    if (resultado == HTTP_UPDATE_OK) {
+      Serial.println("Atualizacao instalada. Reiniciando...");
+      delay(1000);
+      ESP.restart();
+    }
+    Serial.print("Falha na atualizacao: ");
+    Serial.println(ESPhttpUpdate.getLastErrorString());
+    delay(3000);
+  }
+  Serial.println("Atualizacao falhou. Voltando a operacao normal.");
+}
+
+// Botao do Adafruit: anota o pedido na flash e reinicia.
+// Quem baixa de verdade e atualizarNoBootSePedido(), sem o Adafruit no caminho.
+void verificarAtualizacao() {
+  feedStatusAtualizacao->save("Reiniciando para atualizar...");
   io->run();
   delay(1000);
-
-  WiFiClientSecure clienteUpdate;
-  clienteUpdate.setInsecure();
-  clienteUpdate.setBufferSizes(1024, 1024);
-  ESPhttpUpdate.setLedPin(LED_BUILTIN, LOW);
-  t_httpUpdate_return resultado = ESPhttpUpdate.update(clienteUpdate, urlFirmware);
-
-  if (resultado == HTTP_UPDATE_FAILED) {
-    String erro = ESPhttpUpdate.getLastErrorString();
-    Serial.println("Falha na atualizacao: " + erro);
-    feedStatusAtualizacao->save("Falhou: " + erro);
+  File f = LittleFS.open("/atualizar.flag", "w");
+  if (f) {
+    f.print("1");
+    f.close();
   }
-  // Se der certo, ele reinicia sozinho ja na versao nova
+  ESP.restart();
 }
 
 void setup() {
@@ -177,6 +233,8 @@ void setup() {
   }
   Serial.print("Credenciais lidas. Rede: ");
   Serial.println(credRede);
+
+  atualizarNoBootSePedido();
 
   io = new AdafruitIO_WiFi(credUsuario.c_str(), credChave.c_str(),
                            credRede.c_str(), credSenha.c_str());
