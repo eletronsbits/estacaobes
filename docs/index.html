@@ -209,9 +209,7 @@ function trajetoriaParcela(pontos) {
 function calcularIndices(pontos) {
   const sfc = pontos[0];
   const { lcl, trajetoria } = trajetoriaParcela(pontos);
-  let cape = 0, cin = 0, lfc = null, el = null;
-  let estavaPositivo = false;
-
+  const energias = [];
   for (let i = 1; i < trajetoria.length; i++) {
     const a = trajetoria[i - 1], b = trajetoria[i];
     const pm = (a.p + b.p) / 2;
@@ -219,17 +217,27 @@ function calcularIndices(pontos) {
     const tdAmb = interpolarLogP(pontos, pm, "td");
     const tvParcela = tempVirtual((a.t + b.t) / 2, (a.td + b.td) / 2, pm);
     const tvAmb = tempVirtual(tAmb, tdAmb, pm);
-    const energia = Rd * (tvParcela - tvAmb) * Math.log(a.p / b.p);
-
-    if (energia > 0) {
-      cape += energia;
-      if (!estavaPositivo && lfc === null && pm < lcl.p) lfc = pm;
-      estavaPositivo = true;
-      el = b.p;
-    } else {
-      if (lfc === null) cin += energia;
-      estavaPositivo = false;
+    energias.push({ p: pm, e: Rd * (tvParcela - tvAmb) * Math.log(a.p / b.p) });
+  }
+  // LFC: primeiro nivel acima do LCL onde a parcela fica positiva e permanece
+  // positiva por pelo menos tres camadas seguidas.
+  for (let i = 0; i < energias.length - 3; i++) {
+    if (energias[i].p < lcl.p && energias[i].e > 0 &&
+        energias[i+1].e > 0 && energias[i+2].e > 0) {
+      lfc = energias[i].p;
+      break;
     }
+  }
+  if (lfc !== null) {
+    for (const camada of energias) {
+      if (camada.p >= lfc && camada.e < 0) cin += camada.e;
+      if (camada.p < lfc && camada.e > 0) {
+        cape += camada.e;
+        el = camada.p;
+      }
+    }
+  } else {
+    for (const camada of energias) if (camada.e < 0) cin += camada.e;
   }
   if (cape < 10) { lfc = null; el = null; }
 
@@ -297,9 +305,9 @@ function calcularIndices(pontos) {
     Math.max(0, (shear6 / 3.6) / 20)
   );
   const ship = Math.max(0,
-    (cape / 1000) *
-    Math.max(0, (shear6 / 3.6) / 20) *
-    Math.max(0, (7 - lapse(3000, 6000)) / 2 + 0.5)
+    (cape / 2500) *
+    Math.max(0, (shear6 / 3.6) / 25) *
+    Math.max(0, lapse(3000, 6000) / 7)
   );
 
   return {
