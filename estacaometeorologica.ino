@@ -4,18 +4,21 @@
 #include <Adafruit_BMP280.h>
 #include <DHT.h>
 #include <LittleFS.h>
+#include <ESP8266HTTPClient.h>
+#include <ESP8266httpUpdate.h>
+#include <WiFiClientSecure.h>
 #include "AdafruitIO_WiFi.h"
 
-// Altitude local em metros (Boa Esperanca do Sul ~ 490m)
 const float ALTITUDE_LOCAL = 488.0;
+const char* VERSAO = "0.3.0";
 
-const char* VERSAO = "0.2.0";
+// Manifesto de atualizacao no GitHub publico
+const char* URL_MANIFESTO =
+  "https://raw.githubusercontent.com/eletronsbits/estacaobes/main/versao.json";
 
-// Credenciais lidas da caixa 3 (flash), nao ficam no codigo
 String credUsuario, credChave, credRede, credSenha;
 AdafruitIO_WiFi *io = nullptr;
 
-// Feeds separados para cada sensor
 AdafruitIO_Feed *feedTempDHT = nullptr;
 AdafruitIO_Feed *feedTempBMP = nullptr;
 AdafruitIO_Feed *feedUmid    = nullptr;
@@ -24,8 +27,9 @@ AdafruitIO_Feed *feedLuz     = nullptr;
 AdafruitIO_Feed *feedLed     = nullptr;
 AdafruitIO_Feed *feedOrvalho = nullptr;
 AdafruitIO_Feed *feedVersao  = nullptr;
+AdafruitIO_Feed *feedAtualizar = nullptr;
+AdafruitIO_Feed *feedStatusAtualizacao = nullptr;
 
-// Sensores
 #define DHTPIN D6
 #define DHTTYPE DHT11
 DHT dht(DHTPIN, DHTTYPE);
@@ -35,9 +39,10 @@ bool bmpAtivo = false;
 const int pinoLDR = A0;
 
 unsigned long ultimoEnvio = 0;
-const unsigned long intervaloEnvio = 15000; // 15 segundos
+const unsigned long intervaloEnvio = 15000;
 
-// Le as credenciais gravadas na caixa 3 pelo provisionador
+bool pedidoAtualizacao = false;
+
 bool carregarCredenciais() {
   if (!LittleFS.begin()) return false;
   File f = LittleFS.open("/credenciais.txt", "r");
@@ -50,13 +55,21 @@ bool carregarCredenciais() {
   return credUsuario.length() && credChave.length() && credRede.length();
 }
 
-// Funcao chamada quando voce aperta o botao no Adafruit IO
 void controlarLedRemoto(AdafruitIO_Data *data) {
   String valor = data->toString();
   if (valor == "1" || valor == "ON") {
-    digitalWrite(LED_BUILTIN, LOW);  // Liga LED interno
+    digitalWrite(LED_BUILTIN, LOW);
   } else {
-    digitalWrite(LED_BUILTIN, HIGH); // Desliga LED interno
+    digitalWrite(LED_BUILTIN, HIGH);
+  }
+}
+
+// Botao de atualizacao: so anota o pedido, quem executa e o loop()
+void comandoAtualizar(AdafruitIO_Data *data) {
+  String valor = data->toString();
+  if (valor == "1" || valor == "ON" || valor == "atualizar") {
+    pedidoAtualizacao = true;
+    Serial.println("Pedido de atualizacao recebido");
   }
 }
 
@@ -64,6 +77,79 @@ float pontoOrvalho(float temp, float umidade) {
   float a = 17.625, b = 243.04;
   float gama = log(umidade / 100.0) + (a * temp) / (b + temp);
   return (b * gama) / (a - gama);
+}
+
+// Compara versoes numericamente: 1 se a > b, -1 se a < b, 0 se iguais
+int compararVersoes(String a, String b) {
+  int a1 = 0, a2 = 0, a3 = 0, b1 = 0, b2 = 0, b3 = 0;
+  sscanf(a.c_str(), "%d.%d.%d", &a1, &a2, &a3);
+  sscanf(b.c_str(), "%d.%d.%d", &b1, &b2, &b3);
+  if (a1 != b1) return a1 > b1 ? 1 : -1;
+  if (a2 != b2) return a2 > b2 ? 1 : -1;
+  if (a3 != b3) return a3 > b3 ? 1 : -1;
+  return 0;
+}
+
+// Extrai um campo de texto simples do JSON, sem biblioteca
+String extrairJson(String json, String chave) {
+  int i = json.indexOf("\"" + chave + "\"");
+  if (i < 0) return "";
+  i = json.indexOf(":", i);
+  int inicio = json.indexOf("\"", i);
+  int fim = json.indexOf("\"", inicio + 1);
+  if (inicio < 0 || fim < 0) return "";
+  return json.substring(inicio + 1, fim);
+}
+
+void verificarAtualizacao() {
+  feedStatusAtualizacao->save("Verificando...");
+  io->run();
+  delay(500);
+
+  WiFiClientSecure cliente;
+  cliente.setInsecure();
+  cliente.setBufferSizes(1024, 1024);
+  HTTPClient http;
+  http.begin(cliente, URL_MANIFESTO);
+  int codigo = http.GET();
+  if (codigo != 200) {
+    feedStatusAtualizacao->save("Erro ao buscar manifesto: " + String(codigo));
+    http.end();
+    return;
+  }
+  String manifesto = http.getString();
+  http.end();
+
+  String versaoNova = extrairJson(manifesto, "versao");
+  String urlFirmware = extrairJson(manifesto, "url");
+  Serial.println("Manifesto: versao " + versaoNova);
+
+  if (versaoNova == "" || urlFirmware == "") {
+    feedStatusAtualizacao->save("Manifesto invalido");
+    return;
+  }
+
+  if (compararVersoes(versaoNova, VERSAO) <= 0) {
+    feedStatusAtualizacao->save("Ja esta na versao mais nova: " + String(VERSAO));
+    return;
+  }
+
+  feedStatusAtualizacao->save("Atualizando para " + versaoNova + "...");
+  io->run();
+  delay(1000);
+
+  WiFiClientSecure clienteUpdate;
+  clienteUpdate.setInsecure();
+  clienteUpdate.setBufferSizes(1024, 1024);
+  ESPhttpUpdate.setLedPin(LED_BUILTIN, LOW);
+  t_httpUpdate_return resultado = ESPhttpUpdate.update(clienteUpdate, urlFirmware);
+
+  if (resultado == HTTP_UPDATE_FAILED) {
+    String erro = ESPhttpUpdate.getLastErrorString();
+    Serial.println("Falha na atualizacao: " + erro);
+    feedStatusAtualizacao->save("Falhou: " + erro);
+  }
+  // Se der certo, ele reinicia sozinho ja na versao nova
 }
 
 void setup() {
@@ -102,10 +188,14 @@ void setup() {
   feedLed     = io->feed("led");
   feedOrvalho = io->feed("ponto-orvalho");
   feedVersao  = io->feed("versao");
+  feedAtualizar = io->feed("atualizar");
+  // Status usa o mesmo feed da versao (limite de feeds do plano gratuito)
+  feedStatusAtualizacao = io->feed("versao");
 
   Serial.print("Conectando ao Adafruit IO");
   io->connect();
   feedLed->onMessage(controlarLedRemoto);
+  feedAtualizar->onMessage(comandoAtualizar);
 
   bool estadoPisca = false;
   while (io->status() < AIO_CONNECTED) {
@@ -122,12 +212,17 @@ void setup() {
   digitalWrite(LED_BUILTIN, HIGH);
 
   feedLed->get();
-  feedVersao->save(VERSAO);
+  feedVersao->save(String(VERSAO));
   Serial.print("Versao: "); Serial.println(VERSAO);
 }
 
 void loop() {
   io->run();
+
+  if (pedidoAtualizacao) {
+    pedidoAtualizacao = false;
+    verificarAtualizacao();
+  }
 
   if (millis() - ultimoEnvio >= intervaloEnvio) {
     ultimoEnvio = millis();
