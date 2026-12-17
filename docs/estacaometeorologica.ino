@@ -203,18 +203,19 @@ void atualizarNoBootSePedido() {
       continue;
     }
 
+    WiFiClient &fluxo = http.getStream();
     size_t gravado = 0;
     uint8_t buffer[1024];
     unsigned long ultimoDado = millis();
     while (gravado < (size_t)tamanho && millis() - ultimoDado < 30000) {
-      size_t disponivel = clienteUpdate.available();
+      size_t disponivel = fluxo.available();
       if (disponivel == 0) {
         delay(10);
         continue;
       }
       size_t ler = min(disponivel, sizeof(buffer));
       ler = min(ler, (size_t)tamanho - gravado);
-      size_t lido = clienteUpdate.read(buffer, ler);
+      size_t lido = fluxo.read(buffer, ler);
       if (lido == 0) continue;
       if (Update.write(buffer, lido) != lido) break;
       gravado += lido;
