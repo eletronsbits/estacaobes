@@ -11,15 +11,21 @@
   h2 { font-size:15px; margin:0 0 8px; color:#9fd8ff; }
   .topo { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; }
   select, button { background:#1b1b1b; color:#eee; border:1px solid #555; padding:6px 10px; font:inherit; }
-  .grade { display:grid; grid-template-columns:minmax(0,820px) minmax(300px,1fr); gap:12px; align-items:start; }
-  .caixa { background:#000; border:1px solid #2b6ea6; padding:10px; margin-bottom:12px; overflow:auto; }
+  .grade { display:grid; grid-template-columns:minmax(0,820px) minmax(320px,520px); gap:8px; align-items:start; justify-content:center; }
+  .caixa { background:#000; border:1px solid #1683c7; padding:8px; margin-bottom:8px; overflow:auto; }
+  .controles { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+  .controles button { cursor:pointer; min-width:42px; }
+  .controles button:hover { background:#173d57; }
+  .larga { grid-column:1 / -1; }
+  .inferior { display:grid; grid-template-columns:1.5fr 1fr 1fr; gap:8px; }
+  @media (max-width:900px) { .inferior { grid-template-columns:1fr; } }
   canvas { max-width:100%; height:auto; display:block; }
   table { border-collapse:collapse; width:100%; font-size:13px; }
   td, th { border:1px solid #333; padding:4px 8px; text-align:right; white-space:nowrap; }
   th { color:#9fd8ff; }
-  .indices { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; }
-  .indice { border:1px solid #333; padding:8px; background:#111; }
-  .indice b { display:block; font-size:20px; color:#fff; margin-top:3px; }
+  .indices { display:grid; grid-template-columns:repeat(auto-fit,minmax(118px,1fr)); gap:4px; }
+  .indice { border:1px solid #245; padding:5px; background:#050505; }
+  .indice b { display:block; font-size:16px; color:#fff; margin-top:3px; }
   .indice span { color:#aaa; font-size:12px; }
   .risco { font-size:24px; font-weight:bold; padding:12px; text-align:center; border:1px solid #555; }
   .nota { color:#aaa; font-size:12px; line-height:1.5; }
@@ -32,19 +38,18 @@
     <h1>Sondagem ECMWF — Boa Esperança do Sul</h1>
     <div id="status">Buscando dados do modelo europeu...</div>
   </div>
-  <label>Horário
-    <select id="horario"></select>
-  </label>
+  <div class="controles">
+    <button id="anterior" title="Horário anterior">◀</button>
+    <label>Horário <select id="horario"></select></label>
+    <button id="proximo" title="Próximo horário">▶</button>
+    <button id="animar" title="Animar horários">Animar</button>
+  </div>
 </div>
 
 <div class="grade">
   <main>
     <section class="caixa">
       <canvas id="skewt" width="820" height="720"></canvas>
-    </section>
-    <section class="caixa">
-      <h2>Perfil vertical</h2>
-      <table id="tabela"></table>
     </section>
   </main>
 
@@ -61,6 +66,9 @@
       <p id="riscoTexto" class="nota"></p>
     </section>
 
+  </aside>
+
+  <div class="larga inferior">
     <section class="caixa">
       <h2>Índices calculados</h2>
       <div id="indices" class="indices"></div>
@@ -86,7 +94,8 @@
         valores experimentais, não é uma sondagem oficial.
       </p>
     </section>
-  </aside>
+  </div>
+
 </div>
 
 <script>
@@ -554,15 +563,6 @@ function renderizar(i) {
     `e pressão de ${fmt(pontos[0].p,1)} hPa. CAPE calculado de ${fmt(ind.cape)} J/kg, ` +
     `água precipitável de ${fmt(ind.pw,1)} mm e cisalhamento 0–6 km de ${fmt(ind.shear6)} km/h.`;
 
-  let html = "<tr><th>Nível</th><th>Altura (m)</th><th>Temp (°C)</th>" +
-             "<th>Orvalho (°C)</th><th>Vento (km/h)</th><th>Direção (°)</th><th>Ômega (m/s)</th></tr>";
-  pontos.forEach((pt, idx) => {
-    html += `<tr><td>${idx === 0 ? "SFC " + fmt(pt.p,1) : pt.p}</td>` +
-      `<td>${fmt(pt.altura)}</td><td>${fmt(pt.t,1)}</td><td>${fmt(pt.td,1)}</td>` +
-      `<td>${fmt(pt.vento,1)}</td><td>${fmt(pt.direcao)}</td>` +
-      `<td>${pt.omega === null ? "—" : fmt(pt.omega,2)}</td></tr>`;
-  });
-  document.getElementById("tabela").innerHTML = html;
 }
 
 async function iniciar() {
@@ -598,6 +598,31 @@ async function iniciar() {
   });
   seletor.value = inicial;
   seletor.addEventListener("change", () => renderizar(Number(seletor.value)));
+
+  function mudarHorario(delta) {
+    const novo = Math.max(0, Math.min(seletor.options.length - 1, Number(seletor.value) + delta));
+    seletor.value = novo;
+    renderizar(novo);
+  }
+  document.getElementById("anterior").addEventListener("click", () => mudarHorario(-1));
+  document.getElementById("proximo").addEventListener("click", () => mudarHorario(1));
+
+  let animacao = null;
+  const botaoAnimar = document.getElementById("animar");
+  botaoAnimar.addEventListener("click", () => {
+    if (animacao) {
+      clearInterval(animacao);
+      animacao = null;
+      botaoAnimar.textContent = "Animar";
+    } else {
+      botaoAnimar.textContent = "Parar";
+      animacao = setInterval(() => {
+        if (Number(seletor.value) >= seletor.options.length - 1) seletor.value = 0;
+        mudarHorario(1);
+      }, 900);
+    }
+  });
+
   renderizar(inicial);
 }
 
