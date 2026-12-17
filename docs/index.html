@@ -209,6 +209,7 @@ function trajetoriaParcela(pontos) {
 function calcularIndices(pontos) {
   const sfc = pontos[0];
   const { lcl, trajetoria } = trajetoriaParcela(pontos);
+  let cape = 0, cin = 0, lfc = null, el = null;
   const energias = [];
   for (let i = 1; i < trajetoria.length; i++) {
     const a = trajetoria[i - 1], b = trajetoria[i];
