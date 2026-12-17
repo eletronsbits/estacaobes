@@ -182,7 +182,6 @@ void atualizarNoBootSePedido() {
 
     HTTPClient http;
     http.setTimeout(30000);
-    http.useHTTP10(true);
     http.begin(clienteUpdate, urlFirmware);
     int codigo = http.GET();
     if (codigo != 200) {
@@ -232,6 +231,7 @@ void atualizarNoBootSePedido() {
     }
     Serial.print("Falha ao gravar. Erro: ");
     Serial.println(Update.getError());
+    Update.end(false);
     delay(3000);
   }
   Serial.println("Atualizacao falhou. Voltando a operacao normal.");
