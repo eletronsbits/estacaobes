@@ -1,5 +1,5 @@
 {
   "versao": "0.3.2",
-  "url": "https://cdn.jsdelivr.net/gh/eletronsbits/estacaobes@main/firmware.bin",
+  "url": "https://raw.githubusercontent.com/eletronsbits/estacaobes/main/firmware.bin",
   "notas": "envio a cada 60 segundos"
 }
