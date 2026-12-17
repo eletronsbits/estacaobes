@@ -10,7 +10,7 @@
 #include "AdafruitIO_WiFi.h"
 
 const float ALTITUDE_LOCAL = 488.0;
-const char* VERSAO = "0.3.2";
+const char* VERSAO = "0.3.3";
 
 // Manifesto de atualizacao no GitHub publico
 const char* URL_MANIFESTO =
@@ -114,7 +114,7 @@ void prepararClienteSeguro(WiFiClientSecure &cliente, String url) {
   cliente.setInsecure();
   String host = hostDaUrl(url);
   bool mfln = cliente.probeMaxFragmentLength(host.c_str(), 443, 512);
-  cliente.setBufferSizes(mfln ? 512 : 4096, 512);
+  cliente.setBufferSizes(mfln ? 512 : 1024, 1024);
   Serial.print("MFLN ");
   Serial.print(host);
   Serial.print(": ");
