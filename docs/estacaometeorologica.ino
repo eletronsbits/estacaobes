@@ -113,8 +113,8 @@ String hostDaUrl(String url) {
 void prepararClienteSeguro(WiFiClientSecure &cliente, String url) {
   cliente.setInsecure();
   String host = hostDaUrl(url);
-  bool mfln = cliente.probeMaxFragmentLength(host.c_str(), 443, 512);
-  cliente.setBufferSizes(mfln ? 512 : 1024, 1024);
+  bool mfln = cliente.probeMaxFragmentLength(host.c_str(), 443, 1024);
+  if (mfln) cliente.setBufferSizes(1024, 1024);
   Serial.print("MFLN ");
   Serial.print(host);
   Serial.print(": ");
@@ -179,59 +179,15 @@ void atualizarNoBootSePedido() {
 
     WiFiClientSecure clienteUpdate;
     prepararClienteSeguro(clienteUpdate, urlFirmware);
-
-    HTTPClient http;
-    http.setTimeout(30000);
-    http.begin(clienteUpdate, urlFirmware);
-    int codigo = http.GET();
-    if (codigo != 200) {
-      Serial.print("Erro HTTP no firmware: ");
-      Serial.println(codigo);
-      http.end();
-      delay(3000);
-      continue;
-    }
-
-    int tamanho = http.getSize();
-    Serial.print("Tamanho do firmware: ");
-    Serial.println(tamanho);
-    if (tamanho <= 0 || !Update.begin(tamanho)) {
-      Serial.println("Nao coube na memoria de atualizacao.");
-      http.end();
-      delay(3000);
-      continue;
-    }
-
-    WiFiClient &fluxo = http.getStream();
-    size_t gravado = 0;
-    uint8_t buffer[1024];
-    unsigned long ultimoDado = millis();
-    while (gravado < (size_t)tamanho && millis() - ultimoDado < 30000) {
-      size_t disponivel = fluxo.available();
-      if (disponivel == 0) {
-        delay(10);
-        continue;
-      }
-      size_t ler = min(disponivel, sizeof(buffer));
-      ler = min(ler, (size_t)tamanho - gravado);
-      size_t lido = fluxo.read(buffer, ler);
-      if (lido == 0) continue;
-      if (Update.write(buffer, lido) != lido) break;
-      gravado += lido;
-      ultimoDado = millis();
-    }
-    Serial.print("Gravado: ");
-    Serial.println(gravado);
-    http.end();
-
-    if (gravado == (size_t)tamanho && Update.end(true)) {
+    ESPhttpUpdate.setLedPin(LED_BUILTIN, LOW);
+    t_httpUpdate_return resultado = ESPhttpUpdate.update(clienteUpdate, urlFirmware);
+    if (resultado == HTTP_UPDATE_OK) {
       Serial.println("Atualizacao instalada. Reiniciando...");
       delay(1000);
       ESP.restart();
     }
-    Serial.print("Falha ao gravar. Erro: ");
-    Serial.println(Update.getError());
-    Update.end(false);
+    Serial.print("Falha na atualizacao: ");
+    Serial.println(ESPhttpUpdate.getLastErrorString());
     delay(3000);
   }
   Serial.println("Atualizacao falhou. Voltando a operacao normal.");
