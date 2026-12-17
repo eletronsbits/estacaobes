@@ -1,5 +1,5 @@
 {
   "versao": "0.3.3",
-  "url": "https://raw.githubusercontent.com/eletronsbits/estacaobes/main/firmware.bin",
-  "notas": "envio a cada 60 segundos"
+  "url": "https://eletronsbits.github.io/estacaobes/firmware.bin",
+  "notas": "OTA via Pages"
 }
