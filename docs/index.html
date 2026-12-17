@@ -15,8 +15,10 @@
 <table id="tabela"></table>
 
 <script>
-const niveis = [1000,975,950,925,900,850,800,700,600,500,400,300,250,200,150,100];
+const niveis = [925,850,700,600,500,400,300,250,200,150,100];
 const variaveis = [];
+variaveis.push("temperature_2m", "dew_point_2m", "surface_pressure",
+               "wind_speed_10m", "wind_direction_10m");
 for (const n of niveis) {
   variaveis.push(
     `temperature_${n}hPa`, `dew_point_${n}hPa`,
@@ -38,8 +40,15 @@ fetch(url).then(r => r.json()).then(dados => {
   let html = "<tr><th>Pressão (hPa)</th><th>Altura (m)</th>" +
              "<th>Temp (°C)</th><th>Orvalho (°C)</th>" +
              "<th>Vento (km/h)</th><th>Direção (°)</th></tr>";
-  for (const n of niveis) {
     const h = dados.hourly;
+  html += `<tr><td>SFC ${h.surface_pressure[i]}</td>` +
+    `<td>${Math.round(dados.elevation)}</td>` +
+    `<td>${h.temperature_2m[i]}</td>` +
+    `<td>${h.dew_point_2m[i]}</td>` +
+    `<td>${h.wind_speed_10m[i]}</td>` +
+    `<td>${h.wind_direction_10m[i]}</td></tr>`;
+  for (const n of niveis) {
+   
     html += `<tr><td>${n}</td>` +
       `<td>${h[`geopotential_height_${n}hPa`][i]}</td>` +
       `<td>${h[`temperature_${n}hPa`][i]}</td>` +
