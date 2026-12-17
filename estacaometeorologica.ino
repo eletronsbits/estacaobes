@@ -10,7 +10,7 @@
 #include "AdafruitIO_WiFi.h"
 
 const float ALTITUDE_LOCAL = 488.0;
-const char* VERSAO = "0.3.0";
+const char* VERSAO = "0.3.1";
 
 // Manifesto de atualizacao no GitHub publico
 const char* URL_MANIFESTO =
@@ -39,7 +39,7 @@ bool bmpAtivo = false;
 const int pinoLDR = A0;
 
 unsigned long ultimoEnvio = 0;
-const unsigned long intervaloEnvio = 15000;
+const unsigned long intervaloEnvio = 60000;
 
 bool pedidoAtualizacao = false;
 
