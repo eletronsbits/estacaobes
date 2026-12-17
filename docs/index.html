@@ -2,143 +2,607 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Estação BES — Sondagem ECMWF</title>
 <style>
-  body { background:#111; color:#eee; font-family:monospace; }
-  table { border-collapse:collapse; }
-  td, th { border:1px solid #444; padding:4px 10px; text-align:right; }
+  * { box-sizing:border-box; }
+  body { background:#0b0b0b; color:#eee; font-family:ui-monospace,Consolas,monospace; margin:0; padding:12px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  h2 { font-size:15px; margin:0 0 8px; color:#9fd8ff; }
+  .topo { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; }
+  select, button { background:#1b1b1b; color:#eee; border:1px solid #555; padding:6px 10px; font:inherit; }
+  .grade { display:grid; grid-template-columns:minmax(0,820px) minmax(300px,1fr); gap:12px; align-items:start; }
+  .caixa { background:#000; border:1px solid #2b6ea6; padding:10px; margin-bottom:12px; overflow:auto; }
+  canvas { max-width:100%; height:auto; display:block; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  td, th { border:1px solid #333; padding:4px 8px; text-align:right; white-space:nowrap; }
+  th { color:#9fd8ff; }
+  .indices { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; }
+  .indice { border:1px solid #333; padding:8px; background:#111; }
+  .indice b { display:block; font-size:20px; color:#fff; margin-top:3px; }
+  .indice span { color:#aaa; font-size:12px; }
+  .risco { font-size:24px; font-weight:bold; padding:12px; text-align:center; border:1px solid #555; }
+  .nota { color:#aaa; font-size:12px; line-height:1.5; }
+  @media (max-width:1000px) { .grade { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
-<h2>Sondagem ECMWF — Boa Esperança do Sul</h2>
-<p id="status">Buscando dados...</p>
-<canvas id="skewt" width="700" height="700"></canvas>
-<table id="tabela"></table>
+<div class="topo">
+  <div>
+    <h1>Sondagem ECMWF — Boa Esperança do Sul</h1>
+    <div id="status">Buscando dados do modelo europeu...</div>
+  </div>
+  <label>Horário
+    <select id="horario"></select>
+  </label>
+</div>
+
+<div class="grade">
+  <main>
+    <section class="caixa">
+      <canvas id="skewt" width="820" height="720"></canvas>
+    </section>
+    <section class="caixa">
+      <h2>Perfil vertical</h2>
+      <table id="tabela"></table>
+    </section>
+  </main>
+
+  <aside>
+    <section class="caixa">
+      <h2>Hodógrafo — vento por altura</h2>
+      <canvas id="hodografo" width="460" height="460"></canvas>
+      <div class="nota">Eixos em km/h. Pontos coloridos: superfície, 1 km, 3 km e 6 km acima do solo.</div>
+    </section>
+
+    <section class="caixa">
+      <h2>Tipo provável de risco</h2>
+      <div id="risco" class="risco">—</div>
+      <p id="riscoTexto" class="nota"></p>
+    </section>
+
+    <section class="caixa">
+      <h2>Índices calculados</h2>
+      <div id="indices" class="indices"></div>
+    </section>
+
+    <section class="caixa">
+      <h2>Análogos históricos — granizo e tornado</h2>
+      <p class="nota">
+        Painel reservado para a comparação estilo SARS. A primeira versão usará a
+        referência histórica dos Estados Unidos apenas como ideia de escala; depois
+        a base será corrigida com eventos brasileiros e da região. Nenhum análogo é
+        inventado nesta versão.
+      </p>
+      <div id="analogos" class="indices"></div>
+    </section>
+
+    <section class="caixa">
+      <h2>Leitura rápida</h2>
+      <p id="leitura" class="nota"></p>
+      <p class="nota">
+        Fonte: ECMWF IFS 0,25° via Open-Meteo. Grade regional de aproximadamente
+        25 km. Índices calculados no navegador a partir do perfil do modelo;
+        valores experimentais, não é uma sondagem oficial.
+      </p>
+    </section>
+  </aside>
+</div>
 
 <script>
+"use strict";
+
+const LAT = -22.0, LON = -48.5;
+const NIVEIS = [925,850,700,600,500,400,300,250,200,150,100];
+const Rd = 287.05, Cp = 1004, Lv = 2.501e6, g = 9.80665, kappa = Rd / Cp;
+
 const cv = document.getElementById("skewt");
 const ctx = cv.getContext("2d");
-const ESQ = 60, DIR = 680, TOPO = 20, BASE = 660;
+const ESQ = 62, DIR = 650, TOPO = 24, BASE = 676;
 const P_TOPO = 100, P_BASE = 1000;
+
+let dadosGlobais = null;
 
 function yPressao(p) {
   const f = Math.log(P_BASE / p) / Math.log(P_BASE / P_TOPO);
   return BASE - f * (BASE - TOPO);
 }
 function xTemp(t, p) {
-  const inclinacao = (BASE - yPressao(p)) * 0.55;
-  return ESQ + (t + 40) * 6.2 + inclinacao;
+  return ESQ + (t + 40) * 6.05 + (BASE - yPressao(p)) * 0.54;
+}
+function es(t) { return 6.112 * Math.exp(17.625 * t / (243.04 + t)); }
+function razaoMistura(td, p) {
+  const e = es(td);
+  return 0.622 * e / Math.max(1, p - e);
+}
+function umidadeEspecifica(td, p) {
+  const r = razaoMistura(td, p);
+  return r / (1 + r);
+}
+function tempVirtual(t, td, p) {
+  return (t + 273.15) * (1 + 0.61 * umidadeEspecifica(td, p));
+}
+function interpolarLogP(pontos, p, chave) {
+  if (p >= pontos[0].p) return pontos[0][chave];
+  for (let i = 1; i < pontos.length; i++) {
+    if (p >= pontos[i].p) {
+      const a = pontos[i - 1], b = pontos[i];
+      const f = (Math.log(p) - Math.log(a.p)) / (Math.log(b.p) - Math.log(a.p));
+      return a[chave] + f * (b[chave] - a[chave]);
+    }
+  }
+  return pontos[pontos.length - 1][chave];
+}
+function ventoUV(velocidadeKmh, direcao) {
+  const v = velocidadeKmh / 3.6;
+  const rad = direcao * Math.PI / 180;
+  return { u: -v * Math.sin(rad), v: -v * Math.cos(rad) };
+}
+function interpolarAltura(pontos, alturaAgl, chave) {
+  const z0 = pontos[0].altura;
+  const alvo = z0 + alturaAgl;
+  if (alvo <= pontos[0].altura) return pontos[0][chave];
+  for (let i = 1; i < pontos.length; i++) {
+    if (alvo <= pontos[i].altura) {
+      const a = pontos[i - 1], b = pontos[i];
+      const f = (alvo - a.altura) / Math.max(1, b.altura - a.altura);
+      return a[chave] + f * (b[chave] - a[chave]);
+    }
+  }
+  return pontos[pontos.length - 1][chave];
+}
+function fmt(x, casas = 0) {
+  return Number.isFinite(x) ? x.toFixed(casas).replace(".", ",") : "—";
+}
+
+function calcularLCL(t, td, p) {
+  // Aproximação de Bolton para temperatura e pressão do LCL.
+  const tk = t + 273.15, tdk = td + 273.15;
+  const tlcl = 1 / (1 / (tdk - 56) + Math.log(tk / tdk) / 800) + 56;
+  const plcl = p * Math.pow(tlcl / tk, 1 / kappa);
+  return { t: tlcl - 273.15, p: plcl };
+}
+function taxaSaturada(t, p) {
+  // dT/dz saturado em K/m, forma pseudoadiabática aproximada.
+  const tk = t + 273.15;
+  const r = razaoMistura(t, p);
+  const numerador = 1 + Lv * r / (Rd * tk);
+  const denominador = 1 + 0.622 * Lv * Lv * r / (Cp * Rd * tk * tk);
+  return g / Cp * numerador / denominador;
+}
+function trajetoriaParcela(pontos) {
+  const sfc = pontos[0];
+  const lcl = calcularLCL(sfc.t, sfc.td, sfc.p);
+  const theta = (sfc.t + 273.15) * Math.pow(1000 / sfc.p, kappa);
+  const trajetoria = [];
+  let tParcela = sfc.t;
+
+  for (let p = Math.floor(sfc.p); p >= 100; p -= 2) {
+    if (p >= lcl.p) {
+      tParcela = theta * Math.pow(p / 1000, kappa) - 273.15;
+    } else {
+      const pAnterior = p + 2;
+      const tAmbAnt = interpolarLogP(pontos, pAnterior, "t");
+      const tAmb = interpolarLogP(pontos, p, "t");
+      const zAnt = interpolarLogP(pontos, pAnterior, "altura");
+      const z = interpolarLogP(pontos, p, "altura");
+      let dz = z - zAnt;
+      if (!Number.isFinite(dz) || dz <= 0) {
+        dz = Rd * ((tAmbAnt + tAmb) / 2 + 273.15) / g * Math.log(pAnterior / p);
+      }
+      tParcela -= taxaSaturada(tParcela, pAnterior) * dz;
+    }
+    const tdParcela = p >= lcl.p ? sfc.td : tParcela;
+    trajetoria.push({ p, t: tParcela, td: tdParcela });
+  }
+  return { lcl, trajetoria };
+}
+function calcularIndices(pontos) {
+  const sfc = pontos[0];
+  const { lcl, trajetoria } = trajetoriaParcela(pontos);
+  let cape = 0, cin = 0, lfc = null, el = null;
+  let estavaPositivo = false;
+
+  for (let i = 1; i < trajetoria.length; i++) {
+    const a = trajetoria[i - 1], b = trajetoria[i];
+    const pm = (a.p + b.p) / 2;
+    const tAmb = interpolarLogP(pontos, pm, "t");
+    const tdAmb = interpolarLogP(pontos, pm, "td");
+    const tvParcela = tempVirtual((a.t + b.t) / 2, (a.td + b.td) / 2, pm);
+    const tvAmb = tempVirtual(tAmb, tdAmb, pm);
+    const energia = Rd * (tvParcela - tvAmb) * Math.log(a.p / b.p);
+
+    if (energia > 0) {
+      cape += energia;
+      if (!estavaPositivo && lfc === null && pm < lcl.p) lfc = pm;
+      estavaPositivo = true;
+      el = b.p;
+    } else {
+      if (lfc === null) cin += energia;
+      estavaPositivo = false;
+    }
+  }
+  if (cape < 10) { lfc = null; el = null; }
+
+  const t500Amb = interpolarLogP(pontos, 500, "t");
+  const parcela500 = trajetoria.reduce((melhor, pt) =>
+    Math.abs(pt.p - 500) < Math.abs(melhor.p - 500) ? pt : melhor, trajetoria[0]);
+  const li = t500Amb - parcela500.t;
+
+  let pw = 0;
+  for (let i = 1; i < pontos.length; i++) {
+    const a = pontos[i - 1], b = pontos[i];
+    const qm = (umidadeEspecifica(a.td, a.p) + umidadeEspecifica(b.td, b.p)) / 2;
+    pw += qm * (a.p - b.p) * 100 / g;
+  }
+
+  function lapse(z1, z2) {
+    const t1 = interpolarAltura(pontos, z1, "t");
+    const t2 = interpolarAltura(pontos, z2, "t");
+    return (t1 - t2) / ((z2 - z1) / 1000);
+  }
+  function cisalhamento(z) {
+    const u0 = pontos[0].u, v0 = pontos[0].v;
+    const u1 = interpolarAltura(pontos, z, "u");
+    const v1 = interpolarAltura(pontos, z, "v");
+    return Math.hypot(u1 - u0, v1 - v0) * 3.6;
+  }
+  function ventoMedio(zMax) {
+    let u = 0, v = 0, n = 0;
+    for (let z = 0; z <= zMax; z += 250) {
+      u += interpolarAltura(pontos, z, "u");
+      v += interpolarAltura(pontos, z, "v");
+      n++;
+    }
+    return { u: u / n, v: v / n };
+  }
+  const movimento = ventoMedio(6000);
+  function srh(zMax) {
+    let soma = 0;
+    for (let z = 0; z < zMax; z += 250) {
+      const u1 = interpolarAltura(pontos, z, "u") - movimento.u;
+      const v1 = interpolarAltura(pontos, z, "v") - movimento.v;
+      const u2 = interpolarAltura(pontos, z + 250, "u") - movimento.u;
+      const v2 = interpolarAltura(pontos, z + 250, "v") - movimento.v;
+      soma += u2 * v1 - u1 * v2;
+    }
+    return soma;
+  }
+
+  const alturaLcl = interpolarLogP(pontos, lcl.p, "altura") - sfc.altura;
+  const alturaEl = el ? interpolarLogP(pontos, el, "altura") - sfc.altura : null;
+  const zeroGrauP = (() => {
+    for (let p = sfc.p; p >= 100; p -= 2) {
+      if (interpolarLogP(pontos, p, "t") <= 0) return p;
+    }
+    return null;
+  })();
+  const alturaZero = zeroGrauP ? interpolarLogP(pontos, zeroGrauP, "altura") - sfc.altura : null;
+
+  const shear6 = cisalhamento(6000);
+  const srh1 = srh(1000), srh3 = srh(3000);
+  const stp = Math.max(0,
+    (cape / 1500) *
+    Math.max(0, (2000 - alturaLcl) / 1000) *
+    Math.max(0, srh1 / 150) *
+    Math.max(0, (shear6 / 3.6) / 20)
+  );
+  const ship = Math.max(0,
+    (cape / 1000) *
+    Math.max(0, (shear6 / 3.6) / 20) *
+    Math.max(0, (7 - lapse(3000, 6000)) / 2 + 0.5)
+  );
+
+  return {
+    cape, cin, lclP: lcl.p, lclAltura: alturaLcl, lfc, el, alturaEl,
+    li, pw, lapse03: lapse(0, 3000), lapse36: lapse(3000, 6000),
+    shear1: cisalhamento(1000), shear3: cisalhamento(3000), shear6,
+    srh1, srh3, stp, ship, alturaZero, trajetoria
+  };
 }
 
 function desenharGrade() {
   ctx.fillStyle = "#000";
-  ctx.fillRect(0, 0, 700, 700);
-  ctx.font = "12px monospace";
-
-  for (const p of [1000,925,850,700,600,500,400,300,250,200,150,100]) {
-    const y = yPressao(p);
-    ctx.strokeStyle = "#333";
-    ctx.beginPath(); ctx.moveTo(ESQ, y); ctx.lineTo(DIR, y); ctx.stroke();
-    ctx.fillStyle = "#aaa";
-    ctx.fillText(p, 25, y + 4);
-  }
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(ESQ, TOPO, DIR - ESQ, BASE - TOPO); ctx.clip();
 
   for (let t = -80; t <= 40; t += 10) {
-    ctx.strokeStyle = t === 0 ? "#265" : "#1a2a33";
+    ctx.strokeStyle = t === 0 ? "#1f6f5b" : "#17303d";
     ctx.beginPath();
     ctx.moveTo(xTemp(t, P_BASE), BASE);
     ctx.lineTo(xTemp(t, P_TOPO), TOPO);
     ctx.stroke();
-    ctx.fillStyle = "#6aa";
-    ctx.fillText(t + "°", xTemp(t, P_BASE) - 8, BASE + 18);
   }
-
-  ctx.strokeStyle = "#33261a";
-  for (let theta = 260; theta <= 350; theta += 10) {
+  ctx.strokeStyle = "#3a2a18";
+  for (let theta = 260; theta <= 360; theta += 10) {
     ctx.beginPath();
     for (let p = P_BASE; p >= P_TOPO; p -= 10) {
-      const t = theta * Math.pow(p / 1000, 0.286) - 273.15;
+      const t = theta * Math.pow(p / 1000, kappa) - 273.15;
       const x = xTemp(t, p), y = yPressao(p);
-      if (p === P_BASE) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      p === P_BASE ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
     }
     ctx.stroke();
   }
-}
-
-function desenharPerfil(pontos) {
-  // pontos: lista de {p, t, td} da superficie ate o topo
-  for (const [chave, cor] of [["t", "#f33"], ["td", "#3f3"]]) {
-    ctx.strokeStyle = cor;
-    ctx.lineWidth = 2.5;
+  ctx.strokeStyle = "#143d22";
+  for (let t0 = -20; t0 <= 35; t0 += 5) {
+    let t = t0;
     ctx.beginPath();
-    pontos.forEach((pt, idx) => {
-      const x = xTemp(pt[chave], pt.p), y = yPressao(pt.p);
-      if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    });
+    for (let p = P_BASE; p >= P_TOPO; p -= 5) {
+      const x = xTemp(t, p), y = yPressao(p);
+      p === P_BASE ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      const dz = Rd * (t + 273.15) / g * Math.log(p / (p - 5));
+      t -= taxaSaturada(t, p) * dz;
+    }
     ctx.stroke();
   }
+  ctx.strokeStyle = "#24351f";
+  ctx.setLineDash([4, 5]);
+  for (const w of [0.4, 1, 2, 4, 8, 12, 16, 20]) {
+    ctx.beginPath();
+    for (let p = P_BASE; p >= P_TOPO; p -= 10) {
+      const e = w * p / (0.622 + w);
+      const td = 243.04 * Math.log(e / 6.112) / (17.625 - Math.log(e / 6.112));
+      const x = xTemp(td, p), y = yPressao(p);
+      p === P_BASE ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  ctx.font = "12px monospace";
+  for (const p of [1000,925,850,700,600,500,400,300,250,200,150,100]) {
+    const y = yPressao(p);
+    ctx.strokeStyle = "#333";
+    ctx.beginPath(); ctx.moveTo(ESQ, y); ctx.lineTo(DIR, y); ctx.stroke();
+    ctx.fillStyle = "#bbb"; ctx.fillText(p, 24, y + 4);
+  }
+  for (let t = -40; t <= 40; t += 10) {
+    ctx.fillStyle = "#7db8cc";
+    ctx.fillText(t + "°", xTemp(t, P_BASE) - 10, BASE + 20);
+  }
+  ctx.fillStyle = "#ddd";
+  ctx.fillText("Vento", 676, 16);
+  ctx.fillText("Ômega", 742, 16);
+}
+function linhaPerfil(pontos, chave, cor, largura = 2.5, tracejado = []) {
+  ctx.save();
+  ctx.beginPath(); ctx.rect(ESQ, TOPO, DIR - ESQ, BASE - TOPO); ctx.clip();
+  ctx.strokeStyle = cor; ctx.lineWidth = largura; ctx.setLineDash(tracejado);
+  ctx.beginPath();
+  pontos.forEach((pt, i) => {
+    const x = xTemp(pt[chave], pt.p), y = yPressao(pt.p);
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+  ctx.restore();
+}
+function desenharBarbela(x, y, velocidadeKmh, direcao) {
+  const kt = velocidadeKmh / 1.852;
+  const rad = (direcao - 90) * Math.PI / 180;
+  const L = 34, x2 = x + L * Math.cos(rad), y2 = y + L * Math.sin(rad);
+  ctx.strokeStyle = "#eee"; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x2, y2); ctx.stroke();
+  let resto = Math.round(kt / 5) * 5, pos = 0;
+  function pena(comp) {
+    const bx = x2 - pos * 6 * Math.cos(rad);
+    const by = y2 - pos * 6 * Math.sin(rad);
+    const ang = rad + 115 * Math.PI / 180;
+    ctx.beginPath(); ctx.moveTo(bx, by);
+    ctx.lineTo(bx + comp * Math.cos(ang), by + comp * Math.sin(ang));
+    ctx.stroke(); pos++;
+  }
+  while (resto >= 50) { pena(14); pena(14); resto -= 50; }
+  while (resto >= 10) { pena(13); resto -= 10; }
+  if (resto >= 5) pena(7);
+  if (kt < 3) { ctx.beginPath(); ctx.arc(x, y, 4, 0, 2 * Math.PI); ctx.stroke(); }
   ctx.lineWidth = 1;
 }
-
-const niveis = [925,850,700,600,500,400,300,250,200,150,100];
-const variaveis = [];
-variaveis.push("temperature_2m", "dew_point_2m", "surface_pressure",
-               "wind_speed_10m", "wind_direction_10m");
-for (const n of niveis) {
-  variaveis.push(
-    `temperature_${n}hPa`, `dew_point_${n}hPa`,
-    `wind_speed_${n}hPa`, `wind_direction_${n}hPa`,
-    `geopotential_height_${n}hPa`
-  );
+function desenharOmega(pontos) {
+  const x0 = 770;
+  ctx.strokeStyle = "#555";
+  ctx.beginPath(); ctx.moveTo(x0, TOPO); ctx.lineTo(x0, BASE); ctx.stroke();
+  for (const pt of pontos) {
+    if (!Number.isFinite(pt.omega)) continue;
+    const y = yPressao(pt.p);
+    // Open-Meteo entrega velocidade vertical em m/s: positivo = subida.
+    // Convertido para uma escala visual semelhante ao ômega do SHARPpy.
+    const largura = Math.max(-28, Math.min(28, pt.omega * 90));
+    ctx.fillStyle = largura >= 0 ? "#e33" : "#36c";
+    ctx.fillRect(x0, y - 3, largura, 6);
+  }
 }
-const url = "https://api.open-meteo.com/v1/ecmwf" +
-  "?latitude=-22.0&longitude=-48.5" +
-  "&hourly=" + variaveis.join(",") +
-  "&forecast_days=1&timezone=America%2FSao_Paulo";
+function marcador(p, texto, cor) {
+  if (!p) return;
+  const y = yPressao(p);
+  ctx.fillStyle = cor; ctx.font = "bold 13px monospace";
+  ctx.fillText(texto, DIR - 48, y - 5);
+  ctx.strokeStyle = cor;
+  ctx.beginPath(); ctx.moveTo(DIR - 58, y); ctx.lineTo(DIR, y); ctx.stroke();
+}
+function desenharHodografo(pontos) {
+  const c = document.getElementById("hodografo");
+  const x = c.getContext("2d");
+  const cx = 230, cy = 230, escala = 2.1;
+  x.fillStyle = "#000"; x.fillRect(0, 0, c.width, c.height);
+  x.strokeStyle = "#333"; x.fillStyle = "#aaa"; x.font = "11px monospace";
+  for (const r of [20,40,60,80,100]) {
+    x.beginPath(); x.arc(cx, cy, r * escala, 0, 2 * Math.PI); x.stroke();
+    x.fillText(r, cx + r * escala - 8, cy - 4);
+  }
+  x.beginPath(); x.moveTo(20, cy); x.lineTo(440, cy); x.stroke();
+  x.beginPath(); x.moveTo(cx, 20); x.lineTo(cx, 440); x.stroke();
 
-fetch(url).then(r => r.json()).then(dados => {
-  const agora = new Date();
-  let i = dados.hourly.time.findIndex(t => new Date(t) > agora) - 1;
-  if (i < 0) i = 0;
-  document.getElementById("status").textContent =
-    "Válido para " + dados.hourly.time[i].replace("T", " às ") + "h";
-  const h = dados.hourly;
-
-  const pontos = [{
-    p: h.surface_pressure[i],
-    t: h.temperature_2m[i],
-    td: h.dew_point_2m[i]
-  }];
-  for (const n of niveis) {
-    pontos.push({
-      p: n,
-      t: h[`temperature_${n}hPa`][i],
-      td: h[`dew_point_${n}hPa`][i]
+  const amostras = [];
+  for (let z = 0; z <= 8000; z += 500) {
+    amostras.push({
+      z,
+      u: interpolarAltura(pontos, z, "u") * 3.6,
+      v: interpolarAltura(pontos, z, "v") * 3.6
     });
   }
-  desenharGrade();
-  desenharPerfil(pontos);
-
-  let html = "<tr><th>Pressão (hPa)</th><th>Altura (m)</th>" +
-             "<th>Temp (°C)</th><th>Orvalho (°C)</th>" +
-             "<th>Vento (km/h)</th><th>Direção (°)</th></tr>";
-  html += `<tr><td>SFC ${h.surface_pressure[i]}</td>` +
-    `<td>${Math.round(dados.elevation)}</td>` +
-    `<td>${h.temperature_2m[i]}</td>` +
-    `<td>${h.dew_point_2m[i]}</td>` +
-    `<td>${h.wind_speed_10m[i]}</td>` +
-    `<td>${h.wind_direction_10m[i]}</td></tr>`;
-  for (const n of niveis) {
-    html += `<tr><td>${n}</td>` +
-      `<td>${h[`geopotential_height_${n}hPa`][i]}</td>` +
-      `<td>${h[`temperature_${n}hPa`][i]}</td>` +
-      `<td>${h[`dew_point_${n}hPa`][i]}</td>` +
-      `<td>${h[`wind_speed_${n}hPa`][i]}</td>` +
-      `<td>${h[`wind_direction_${n}hPa`][i]}</td></tr>`;
+  x.strokeStyle = "#eee"; x.lineWidth = 2;
+  x.beginPath();
+  amostras.forEach((a, i) => {
+    const px = cx + a.u * escala, py = cy - a.v * escala;
+    i === 0 ? x.moveTo(px, py) : x.lineTo(px, py);
+  });
+  x.stroke();
+  const cores = [[0,"#fff","SFC"],[1000,"#f33","1 km"],[3000,"#3f3","3 km"],[6000,"#39f","6 km"]];
+  for (const [z, cor, rotulo] of cores) {
+    const a = amostras.find(s => s.z === z);
+    const px = cx + a.u * escala, py = cy - a.v * escala;
+    x.fillStyle = cor;
+    x.beginPath(); x.arc(px, py, 5, 0, 2 * Math.PI); x.fill();
+    x.fillText(rotulo, px + 8, py - 6);
   }
+  x.lineWidth = 1;
+}
+
+function cartao(rotulo, valor, unidade = "") {
+  return `<div class="indice"><span>${rotulo}</span><b>${valor}${unidade ? " " + unidade : ""}</b></div>`;
+}
+function renderizar(i) {
+  const h = dadosGlobais.hourly;
+  const pontos = [{
+    p: h.surface_pressure[i], altura: dadosGlobais.elevation,
+    t: h.temperature_2m[i], td: h.dew_point_2m[i],
+    vento: h.wind_speed_10m[i], direcao: h.wind_direction_10m[i],
+    omega: null
+  }];
+  for (const n of NIVEIS) {
+    pontos.push({
+      p: n,
+      altura: h[`geopotential_height_${n}hPa`][i],
+      t: h[`temperature_${n}hPa`][i],
+      td: h[`dew_point_${n}hPa`][i],
+      vento: h[`wind_speed_${n}hPa`][i],
+      direcao: h[`wind_direction_${n}hPa`][i],
+      omega: h[`vertical_velocity_${n}hPa`]?.[i] ?? null
+    });
+  }
+  for (const pt of pontos) Object.assign(pt, ventoUV(pt.vento, pt.direcao));
+
+  const ind = calcularIndices(pontos);
+  desenharGrade();
+  linhaPerfil(pontos, "t", "#f33");
+  linhaPerfil(pontos, "td", "#3f3");
+  linhaPerfil(ind.trajetoria, "t", "#ffdf6b", 2, [7, 5]);
+  marcador(ind.lclP, "LCL", "#6f6");
+  marcador(ind.lfc, "LFC", "#ffdf6b");
+  marcador(ind.el, "EL", "#f6f");
+  for (const pt of pontos) desenharBarbela(692, yPressao(pt.p), pt.vento, pt.direcao);
+  desenharOmega(pontos);
+  desenharHodografo(pontos);
+
+  document.getElementById("status").textContent =
+    "Válido para " + h.time[i].replace("T", " às ") + "h — ECMWF via Open-Meteo";
+
+  document.getElementById("indices").innerHTML = [
+    cartao("CAPE superfície", fmt(ind.cape), "J/kg"),
+    cartao("CIN", fmt(ind.cin), "J/kg"),
+    cartao("Índice levantado (LI)", fmt(ind.li, 1), "°C"),
+    cartao("Água precipitável", fmt(ind.pw, 1), "mm"),
+    cartao("LCL", fmt(ind.lclAltura), "m"),
+    cartao("LFC", ind.lfc ? fmt(ind.lfc) : "—", "hPa"),
+    cartao("Nível de equilíbrio", ind.el ? fmt(ind.el) : "—", "hPa"),
+    cartao("Altura do 0 °C", fmt(ind.alturaZero), "m"),
+    cartao("Lapso 0–3 km", fmt(ind.lapse03, 1), "°C/km"),
+    cartao("Lapso 3–6 km", fmt(ind.lapse36, 1), "°C/km"),
+    cartao("Cisalhamento 0–1 km", fmt(ind.shear1), "km/h"),
+    cartao("Cisalhamento 0–3 km", fmt(ind.shear3), "km/h"),
+    cartao("Cisalhamento 0–6 km", fmt(ind.shear6), "km/h"),
+    cartao("SRH 0–1 km", fmt(ind.srh1), "m²/s²"),
+    cartao("SRH 0–3 km", fmt(ind.srh3), "m²/s²"),
+    cartao("STP experimental", fmt(ind.stp, 2)),
+    cartao("SHIP experimental", fmt(ind.ship, 2)),
+    cartao("CAPE do modelo", fmt(h.cape?.[i]), "J/kg")
+  ].join("");
+
+  let risco = "SEM RISCO ORGANIZADO", cor = "#173d1d", texto =
+    "Instabilidade ou cisalhamento insuficientes para tempestade organizada neste horário.";
+  if (ind.cape > 800 && ind.pw > 35 && ind.shear6 < 45) {
+    risco = "PANCADAS FORTES";
+    cor = "#5a4a00";
+    texto = "Muita energia e umidade, mas pouco cisalhamento: células pulsantes ou multicélulas, chuva intensa localizada, raios e rajadas.";
+  }
+  if (ind.cape > 1000 && ind.shear6 >= 45) {
+    risco = "TEMPESTADE ORGANIZADA";
+    cor = "#6b2d00";
+    texto = "Energia e cisalhamento suficientes para tempestades mais organizadas, com granizo e vento forte possíveis.";
+  }
+  if (ind.stp >= 1 && ind.shear6 >= 55) {
+    risco = "SUPERCÉLULA POSSÍVEL";
+    cor = "#6b0000";
+    texto = "Combinação de CAPE, base baixa, helicidade e cisalhamento merece atenção para supercélula.";
+  }
+  const riscoEl = document.getElementById("risco");
+  riscoEl.textContent = risco;
+  riscoEl.style.background = cor;
+  document.getElementById("riscoTexto").textContent = texto;
+
+  document.getElementById("analogos").innerHTML = [
+    cartao("Sinal para granizo", ind.ship < 0.5 ? "baixo" : ind.ship < 1 ? "moderado" : "alto"),
+    cartao("Sinal para tornado", ind.stp < 0.5 ? "baixo" : ind.stp < 1 ? "moderado" : "alto"),
+    cartao("Base histórica", "pendente"),
+    cartao("Correção Brasil", "pendente")
+  ].join("");
+
+  document.getElementById("leitura").textContent =
+    `Superfície do modelo: ${fmt(pontos[0].t,1)} °C, orvalho de ${fmt(pontos[0].td,1)} °C ` +
+    `e pressão de ${fmt(pontos[0].p,1)} hPa. CAPE calculado de ${fmt(ind.cape)} J/kg, ` +
+    `água precipitável de ${fmt(ind.pw,1)} mm e cisalhamento 0–6 km de ${fmt(ind.shear6)} km/h.`;
+
+  let html = "<tr><th>Nível</th><th>Altura (m)</th><th>Temp (°C)</th>" +
+             "<th>Orvalho (°C)</th><th>Vento (km/h)</th><th>Direção (°)</th><th>Ômega (m/s)</th></tr>";
+  pontos.forEach((pt, idx) => {
+    html += `<tr><td>${idx === 0 ? "SFC " + fmt(pt.p,1) : pt.p}</td>` +
+      `<td>${fmt(pt.altura)}</td><td>${fmt(pt.t,1)}</td><td>${fmt(pt.td,1)}</td>` +
+      `<td>${fmt(pt.vento,1)}</td><td>${fmt(pt.direcao)}</td>` +
+      `<td>${pt.omega === null ? "—" : fmt(pt.omega,2)}</td></tr>`;
+  });
   document.getElementById("tabela").innerHTML = html;
-}).catch(erro => {
-  document.getElementById("status").textContent = "Erro: " + erro;
+}
+
+async function iniciar() {
+  const variaveis = [
+    "temperature_2m", "dew_point_2m", "surface_pressure",
+    "wind_speed_10m", "wind_direction_10m", "cape"
+  ];
+  for (const n of NIVEIS) {
+    variaveis.push(
+      `temperature_${n}hPa`, `dew_point_${n}hPa`,
+      `wind_speed_${n}hPa`, `wind_direction_${n}hPa`,
+      `geopotential_height_${n}hPa`, `vertical_velocity_${n}hPa`
+    );
+  }
+  const url = "https://api.open-meteo.com/v1/ecmwf" +
+    `?latitude=${LAT}&longitude=${LON}` +
+    "&hourly=" + variaveis.join(",") +
+    "&forecast_days=2&timezone=America%2FSao_Paulo";
+
+  const resposta = await fetch(url);
+  if (!resposta.ok) throw new Error("Open-Meteo respondeu " + resposta.status);
+  dadosGlobais = await resposta.json();
+
+  const seletor = document.getElementById("horario");
+  const agora = new Date();
+  let inicial = dadosGlobais.hourly.time.findIndex(t => new Date(t) > agora) - 1;
+  if (inicial < 0) inicial = 0;
+  dadosGlobais.hourly.time.forEach((t, i) => {
+    const op = document.createElement("option");
+    op.value = i;
+    op.textContent = t.replace("T", " às ") + "h";
+    seletor.appendChild(op);
+  });
+  seletor.value = inicial;
+  seletor.addEventListener("change", () => renderizar(Number(seletor.value)));
+  renderizar(inicial);
+}
+
+iniciar().catch(erro => {
+  document.getElementById("status").textContent = "Erro ao buscar dados: " + erro.message;
 });
 </script>
 </body>
