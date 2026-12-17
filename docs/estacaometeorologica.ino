@@ -10,7 +10,7 @@
 #include "AdafruitIO_WiFi.h"
 
 const float ALTITUDE_LOCAL = 488.0;
-const char* VERSAO = "0.3.3";
+const char* VERSAO = "0.3.4";
 
 // Manifesto de atualizacao no GitHub publico
 const char* URL_MANIFESTO =
@@ -179,16 +179,43 @@ void atualizarNoBootSePedido() {
 
     WiFiClientSecure clienteUpdate;
     prepararClienteSeguro(clienteUpdate, urlFirmware);
-    ESPhttpUpdate.setLedPin(LED_BUILTIN, LOW);
-    t_httpUpdate_return resultado = ESPhttpUpdate.update(clienteUpdate, urlFirmware);
 
-    if (resultado == HTTP_UPDATE_OK) {
+    HTTPClient http;
+    http.setTimeout(30000);
+    http.useHTTP10(true);
+    http.begin(clienteUpdate, urlFirmware);
+    int codigo = http.GET();
+    if (codigo != 200) {
+      Serial.print("Erro HTTP no firmware: ");
+      Serial.println(codigo);
+      http.end();
+      delay(3000);
+      continue;
+    }
+
+    int tamanho = http.getSize();
+    Serial.print("Tamanho do firmware: ");
+    Serial.println(tamanho);
+    if (tamanho <= 0 || !Update.begin(tamanho)) {
+      Serial.println("Nao coube na memoria de atualizacao.");
+      http.end();
+      delay(3000);
+      continue;
+    }
+
+    WiFiClient *fluxo = http.getStreamPtr();
+    size_t gravado = Update.writeStream(*fluxo);
+    Serial.print("Gravado: ");
+    Serial.println(gravado);
+    http.end();
+
+    if (gravado == (size_t)tamanho && Update.end(true)) {
       Serial.println("Atualizacao instalada. Reiniciando...");
       delay(1000);
       ESP.restart();
     }
-    Serial.print("Falha na atualizacao: ");
-    Serial.println(ESPhttpUpdate.getLastErrorString());
+    Serial.print("Falha ao gravar. Erro: ");
+    Serial.println(Update.getError());
     delay(3000);
   }
   Serial.println("Atualizacao falhou. Voltando a operacao normal.");
