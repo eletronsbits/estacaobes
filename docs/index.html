@@ -64,7 +64,21 @@ function desenharGrade() {
     ctx.stroke();
   }
 }
-desenharGrade();
+
+function desenharPerfil(pontos) {
+  // pontos: lista de {p, t, td} da superficie ate o topo
+  for (const [chave, cor] of [["t", "#f33"], ["td", "#3f3"]]) {
+    ctx.strokeStyle = cor;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    pontos.forEach((pt, idx) => {
+      const x = xTemp(pt[chave], pt.p), y = yPressao(pt.p);
+      if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  }
+  ctx.lineWidth = 1;
+}
 
 const niveis = [925,850,700,600,500,400,300,250,200,150,100];
 const variaveis = [];
@@ -88,10 +102,26 @@ fetch(url).then(r => r.json()).then(dados => {
   if (i < 0) i = 0;
   document.getElementById("status").textContent =
     "Válido para " + dados.hourly.time[i].replace("T", " às ") + "h";
+  const h = dados.hourly;
+
+  const pontos = [{
+    p: h.surface_pressure[i],
+    t: h.temperature_2m[i],
+    td: h.dew_point_2m[i]
+  }];
+  for (const n of niveis) {
+    pontos.push({
+      p: n,
+      t: h[`temperature_${n}hPa`][i],
+      td: h[`dew_point_${n}hPa`][i]
+    });
+  }
+  desenharGrade();
+  desenharPerfil(pontos);
+
   let html = "<tr><th>Pressão (hPa)</th><th>Altura (m)</th>" +
              "<th>Temp (°C)</th><th>Orvalho (°C)</th>" +
              "<th>Vento (km/h)</th><th>Direção (°)</th></tr>";
-  const h = dados.hourly;
   html += `<tr><td>SFC ${h.surface_pressure[i]}</td>` +
     `<td>${Math.round(dados.elevation)}</td>` +
     `<td>${h.temperature_2m[i]}</td>` +
