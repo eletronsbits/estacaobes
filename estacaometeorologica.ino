@@ -14,7 +14,7 @@
 #include <time.h>
 
 const float ALTITUDE_LOCAL = 488.0;
-const char* VERSAO = "0.4.1";
+const char* VERSAO = "0.4.2";
 
 // Manifesto de atualizacao no GitHub publico
 const char* URL_MANIFESTO =
@@ -244,7 +244,8 @@ String montarJsonLeitura() {
   json += "\"umidade\":" + String(umidade, 1) + ",";
   json += "\"pressao\":" + String(pressao, 2) + ",";
   json += "\"orvalho\":" + String(orvalho, 2) + ",";
-  json += "\"luz\":" + String(luz);
+  json += "\"luz\":" + String(luz) + ",";
+  json += "\"sinal\":" + String(WiFi.RSSI());
   json += "}";
   return json;
 }
@@ -270,13 +271,22 @@ void consultarComando() {
 
   long ultimo = 0;
   File f = LittleFS.open("/ultimo-comando.txt", "r");
-  if (f) { ultimo = f.readString().toInt(); f.close(); }
+  if (f) {
+    ultimo = f.readString().toInt();
+    f.close();
+  }
   if (comando <= ultimo) return;
 
   File g = LittleFS.open("/ultimo-comando.txt", "w");
-  if (g) { g.print(comando); g.close(); }
+  if (g) {
+    g.print(comando);
+    g.close();
+  }
   File flag = LittleFS.open("/atualizar.flag", "w");
-  if (flag) { flag.print("1"); flag.close(); }
+  if (flag) {
+    flag.print("1");
+    flag.close();
+  }
   Serial.println("Comando de atualizacao recebido. Reiniciando...");
   delay(1000);
   ESP.restart();
