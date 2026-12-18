@@ -9,6 +9,10 @@
   h1{font-size:19px;margin:0 0 6px}.legenda{color:#c9d1d9;font-size:13px;line-height:1.5}
   .topo{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;border-bottom:1px solid #333;padding-bottom:14px}
   .status{font-size:13px;color:#8b949e}.online{color:#3fb950}.offline{color:#f85149}
+  .sinal{display:inline-flex;align-items:flex-end;gap:2px;margin-left:10px;vertical-align:middle}
+  .sinal i{display:block;width:4px;background:#333;border-radius:1px}
+  .sinal i:nth-child(1){height:5px}.sinal i:nth-child(2){height:8px}.sinal i:nth-child(3){height:11px}.sinal i:nth-child(4){height:14px}
+  .sinal i.acesa{background:#3fb950}
   h2{font-size:15px;border-bottom:1px solid #555;padding-bottom:6px;margin:26px 0 12px}
   .linha{display:grid;grid-template-columns:280px 1fr;gap:14px;margin-bottom:14px}
   @media(max-width:760px){.linha{grid-template-columns:1fr}}
@@ -95,8 +99,11 @@ async function carregar(){
   atual=a;historico=h?Object.values(h).filter(p=>p&&p.timestamp).sort((x,y)=>x.timestamp-y.timestamp):[];
   desenhar();
   const idade=atual?.timestamp?Math.round(Date.now()/1000-atual.timestamp):999999;
+  const dbm=atual?.sinal;
+  const barras=typeof dbm!=="number"?0:dbm>=-55?4:dbm>=-65?3:dbm>=-75?2:dbm>=-85?1:0;
+  const sinalHtml=typeof dbm==="number"?`<span class="sinal" title="Sinal Wi-Fi">${[1,2,3,4].map(i=>`<i class="${i<=barras?"acesa":""}"></i>`).join("")}</span> ${dbm} dBm`:"";
   document.getElementById("status").innerHTML=(idade<120?"<span class='online'>● online</span>":"<span class='offline'>● sem sinal</span>")+
-   (atual?.timestamp?" · última leitura "+new Date(atual.timestamp*1000).toLocaleString("pt-BR"):"");
+   (atual?.timestamp?" · última leitura "+new Date(atual.timestamp*1000).toLocaleString("pt-BR"):"")+sinalHtml;
  }catch(e){document.getElementById("status").textContent="Erro ao buscar dados."}
 }
 function desenharPeriodos(){
