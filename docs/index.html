@@ -188,8 +188,8 @@ function thetaE(t, td, p) {
   const theta = tk * Math.pow(1000 / p, 0.2854 * (1 - 0.00028 * r));
   return theta * Math.exp((3.376 / tlcl - 0.00254) * r * (1 + 0.00081 * r));
 }
-function trajetoriaParcela(pontos) {
-  const sfc = pontos[0];
+function trajetoriaParcela(pontos, origem) {
+  const sfc = origem || pontos[0];
   const lcl = calcularLCL(sfc.t, sfc.td, sfc.p);
   const theta = (sfc.t + 273.15) * Math.pow(1000 / sfc.p, kappa);
   const thetaEParcela = thetaE(sfc.t, sfc.td, sfc.p);
@@ -214,6 +214,93 @@ function trajetoriaParcela(pontos) {
     trajetoria.push({ p, t: tParcela, td: tdParcela });
   }
   return { lcl, trajetoria };
+}
+
+function energiaParcela(pontos, origem) {
+  const { lcl, trajetoria } = trajetoriaParcela(pontos, origem);
+  let cape = 0, cin = 0, lfc = null, el = null;
+  const energias = [];
+  for (let i = 1; i < trajetoria.length; i++) {
+    const a = trajetoria[i - 1], b = trajetoria[i];
+    const pm = (a.p + b.p) / 2;
+    const tvParcela = tempVirtual((a.t + b.t) / 2, (a.td + b.td) / 2, pm);
+    const tvAmb = tempVirtual(interpolarLogP(pontos, pm, "t"),
+                              interpolarLogP(pontos, pm, "td"), pm);
+    energias.push({ p: pm, e: Rd * (tvParcela - tvAmb) * Math.log(a.p / b.p) });
+  }
+  for (let i = 0; i < energias.length - 3; i++) {
+    if (energias[i].p < lcl.p && energias[i].e > 0 &&
+        energias[i+1].e > 0 && energias[i+2].e > 0) { lfc = energias[i].p; break; }
+  }
+  if (lfc !== null) {
+    for (const camada of energias) {
+      if (camada.p >= lfc && camada.e < 0) cin += camada.e;
+      if (camada.p < lfc && camada.e > 0) { cape += camada.e; el = camada.p; }
+    }
+  } else {
+    for (const camada of energias) if (camada.e < 0) cin += camada.e;
+  }
+  if (cape < 10) { lfc = null; el = null; }
+  const alturaLcl = interpolarLogP(pontos, lcl.p, "altura") - pontos[0].altura;
+  return { cape, cin, lclP: lcl.p, lclAltura: alturaLcl, lfc, el, trajetoria };
+}
+function origemCamadaMista(pontos) {
+  // Media de theta e razao de mistura nos primeiros 500 m, trazida
+  // de volta para a pressao da superficie (parcela ML do SHARPpy).
+  let somaTheta = 0, somaR = 0, n = 0;
+  for (let z = 0; z <= 500; z += 100) {
+    const t = interpolarAltura(pontos, z, "t");
+    const td = interpolarAltura(pontos, z, "td");
+    const p = interpolarAltura(pontos, z, "p");
+    somaTheta += (t + 273.15) * Math.pow(1000 / p, kappa);
+    somaR += razaoMistura(td, p);
+    n++;
+  }
+  const theta = somaTheta / n, r = somaR / n, p0 = pontos[0].p;
+  const t = theta * Math.pow(p0 / 1000, kappa) - 273.15;
+  const e = r * p0 / (0.622 + r);
+  const td = 243.04 * Math.log(e / 6.112) / (17.625 - Math.log(e / 6.112));
+  return { p: p0, t, td, altura: pontos[0].altura };
+}
+function origemMaisInstavel(pontos) {
+  // Nivel de maior theta-e nos primeiros 300 hPa (parcela MU).
+  let melhor = pontos[0], maior = -Infinity;
+  for (let p = pontos[0].p; p >= pontos[0].p - 300; p -= 10) {
+    const t = interpolarLogP(pontos, p, "t");
+    const td = interpolarLogP(pontos, p, "td");
+    const te = thetaE(t, td, p);
+    if (te > maior) {
+      maior = te;
+      melhor = { p, t, td, altura: interpolarLogP(pontos, p, "altura") };
+    }
+  }
+  return melhor;
+}
+function calcularDCAPE(pontos) {
+  // Parcela descendente saturada a partir do nivel de menor theta-e
+  // entre 700 e 500 hPa, integrada ate a superficie.
+  let pOrigem = 600, menor = Infinity;
+  for (let p = 700; p >= 500; p -= 10) {
+    const te = thetaE(interpolarLogP(pontos, p, "t"),
+                      interpolarLogP(pontos, p, "td"), p);
+    if (te < menor) { menor = te; pOrigem = p; }
+  }
+  let dcape = 0;
+  for (let p = pOrigem; p < pontos[0].p; p += 2) {
+    const pm = p + 1;
+    let baixo = -40, alto = 45;
+    for (let i = 0; i < 40; i++) {
+      const meio = (baixo + alto) / 2;
+      if (thetaE(meio, meio, pm) < menor) baixo = meio; else alto = meio;
+    }
+    const tParcela = (baixo + alto) / 2;
+    const tvParcela = tempVirtual(tParcela, tParcela, pm);
+    const tvAmb = tempVirtual(interpolarLogP(pontos, pm, "t"),
+                              interpolarLogP(pontos, pm, "td"), pm);
+    const e = Rd * (tvAmb - tvParcela) * Math.log((p + 2) / p);
+    if (e > 0) dcape += e;
+  }
+  return dcape;
 }
 function calcularIndices(pontos) {
   const sfc = pontos[0];
@@ -317,6 +404,30 @@ function calcularIndices(pontos) {
   })();
   const alturaZero = zeroGrauP ? interpolarLogP(pontos, zeroGrauP, "altura") - sfc.altura : null;
 
+  const ml = energiaParcela(pontos, origemCamadaMista(pontos));
+  const mu = energiaParcela(pontos, origemMaisInstavel(pontos));
+  const dcape = calcularDCAPE(pontos);
+  const t850 = interpolarLogP(pontos, 850, "t");
+  const td850 = interpolarLogP(pontos, 850, "td");
+  const t700 = interpolarLogP(pontos, 700, "t");
+  const td700 = interpolarLogP(pontos, 700, "td");
+  const indiceK = (t850 - t500Amb) + td850 - (t700 - td700);
+  const totalTotals = t850 + td850 - 2 * t500Amb;
+  function ventoMedioTexto(zMax) {
+    const vm = ventoMedio(zMax);
+    const vel = Math.hypot(vm.u, vm.v) * 3.6;
+    const dir = (Math.atan2(-vm.u, -vm.v) * 180 / Math.PI + 360) % 360;
+    return fmt(dir) + "° / " + fmt(vel) + " km/h";
+  }
+  // Angulo critico: entre o cisalhamento 0-500 m e o vento relativo
+  // a tempestade na superficie.
+  const cis500u = interpolarAltura(pontos, 500, "u") - pontos[0].u;
+  const cis500v = interpolarAltura(pontos, 500, "v") - pontos[0].v;
+  const relU = pontos[0].u - movimento.u;
+  const relV = pontos[0].v - movimento.v;
+  const cosAng = (cis500u * relU + cis500v * relV) /
+    Math.max(0.01, Math.hypot(cis500u, cis500v) * Math.hypot(relU, relV));
+  const anguloCritico = Math.acos(Math.max(-1, Math.min(1, cosAng))) * 180 / Math.PI;
   const shear6 = cisalhamento(6000);
   const srh1 = srh(1000), srh3 = srh(3000);
   const stp = Math.max(0,
@@ -337,7 +448,13 @@ function calcularIndices(pontos) {
     shear1: cisalhamento(1000), shear3: cisalhamento(3000), shear6,
     srh1, srh3, stp, ship, alturaZero, trajetoria,
     movimentoVel: Math.hypot(movimento.u, movimento.v) * 3.6,
-    movimentoDir: (Math.atan2(-movimento.u, -movimento.v) * 180 / Math.PI + 360) % 360
+    movimentoDir: (Math.atan2(-movimento.u, -movimento.v) * 180 / Math.PI + 360) % 360,
+    mlCape: ml.cape, mlCin: ml.cin, mlLcl: ml.lclAltura,
+    muCape: mu.cape, muCin: mu.cin,
+    dcape, indiceK, totalTotals, anguloCritico,
+    ventoMedio1: ventoMedioTexto(1000),
+    ventoMedio3: ventoMedioTexto(3000),
+    ventoMedio6: ventoMedioTexto(6000)
   };
 }
 
@@ -582,6 +699,17 @@ function renderizar(i) {
     cartao("STP experimental", fmt(ind.stp, 2)),
     cartao("SHIP experimental", fmt(ind.ship, 2)),
     cartao("Movimento da tempestade", fmt(ind.movimentoDir) + "° / " + fmt(ind.movimentoVel), "km/h"),
+    cartao("CAPE camada mista (ML)", fmt(ind.mlCape), "J/kg"),
+    cartao("CIN camada mista", fmt(ind.mlCin), "J/kg"),
+    cartao("LCL camada mista", fmt(ind.mlLcl), "m"),
+    cartao("CAPE mais instável (MU)", fmt(ind.muCape), "J/kg"),
+    cartao("DCAPE", fmt(ind.dcape), "J/kg"),
+    cartao("Índice K", fmt(ind.indiceK, 1)),
+    cartao("Total Totals", fmt(ind.totalTotals, 1)),
+    cartao("Ângulo crítico", fmt(ind.anguloCritico), "°"),
+    cartao("Vento médio 0–1 km", ind.ventoMedio1),
+    cartao("Vento médio 0–3 km", ind.ventoMedio3),
+    cartao("Vento médio 0–6 km", ind.ventoMedio6),
     cartao("CAPE do modelo", fmt(h.cape?.[i]), "J/kg")
   ].join("");
 
