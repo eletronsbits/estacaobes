@@ -1,3 +1,7 @@
+// Estacao Meteorologica BES - versao 0.4.0
+// Firebase no lugar do Adafruit IO. Credenciais na caixa 3 (LittleFS).
+// Parte de atualizacao preservada da 0.3.5 provada.
+
 #include <ESP8266WiFi.h>
 #include <Wire.h>
 #include <Adafruit_Sensor.h>
@@ -7,28 +11,19 @@
 #include <ESP8266HTTPClient.h>
 #include <ESP8266httpUpdate.h>
 #include <WiFiClientSecure.h>
-#include "AdafruitIO_WiFi.h"
+#include <time.h>
 
 const float ALTITUDE_LOCAL = 488.0;
-const char* VERSAO = "0.3.5";
+const char* VERSAO = "0.4.0";
 
 // Manifesto de atualizacao no GitHub publico
 const char* URL_MANIFESTO =
   "https://raw.githubusercontent.com/eletronsbits/estacaobes/main/versao.json";
+const char* FIREBASE_HOST = "estacaobes-default-rtdb.firebaseio.com";
 
-String credUsuario, credChave, credRede, credSenha;
-AdafruitIO_WiFi *io = nullptr;
-
-AdafruitIO_Feed *feedTempDHT = nullptr;
-AdafruitIO_Feed *feedTempBMP = nullptr;
-AdafruitIO_Feed *feedUmid    = nullptr;
-AdafruitIO_Feed *feedPres    = nullptr;
-AdafruitIO_Feed *feedLuz     = nullptr;
-AdafruitIO_Feed *feedLed     = nullptr;
-AdafruitIO_Feed *feedOrvalho = nullptr;
-AdafruitIO_Feed *feedVersao  = nullptr;
-AdafruitIO_Feed *feedAtualizar = nullptr;
-AdafruitIO_Feed *feedStatusAtualizacao = nullptr;
+String credRede, credSenha, credApiKey, credEmail, credSenhaEsp;
+String idToken;
+unsigned long tokenExpiraEm = 0;
 
 #define DHTPIN D6
 #define DHTTYPE DHT11
@@ -39,38 +34,23 @@ bool bmpAtivo = false;
 const int pinoLDR = A0;
 
 unsigned long ultimoEnvio = 0;
+unsigned long ultimoHistorico = 0;
+unsigned long ultimaConsultaComando = 0;
 const unsigned long intervaloEnvio = 15000;
-
-bool pedidoAtualizacao = false;
+const unsigned long intervaloHistorico = 300000;
+const unsigned long intervaloComando = 60000;
 
 bool carregarCredenciais() {
   if (!LittleFS.begin()) return false;
   File f = LittleFS.open("/credenciais.txt", "r");
   if (!f) return false;
-  credUsuario = f.readStringUntil('\n'); credUsuario.trim();
-  credChave   = f.readStringUntil('\n'); credChave.trim();
-  credRede    = f.readStringUntil('\n'); credRede.trim();
-  credSenha   = f.readStringUntil('\n'); credSenha.trim();
+  credRede     = f.readStringUntil('\n'); credRede.trim();
+  credSenha    = f.readStringUntil('\n'); credSenha.trim();
+  credApiKey   = f.readStringUntil('\n'); credApiKey.trim();
+  credEmail    = f.readStringUntil('\n'); credEmail.trim();
+  credSenhaEsp = f.readStringUntil('\n'); credSenhaEsp.trim();
   f.close();
-  return credUsuario.length() && credChave.length() && credRede.length();
-}
-
-void controlarLedRemoto(AdafruitIO_Data *data) {
-  String valor = data->toString();
-  if (valor == "1" || valor == "ON") {
-    digitalWrite(LED_BUILTIN, LOW);
-  } else {
-    digitalWrite(LED_BUILTIN, HIGH);
-  }
-}
-
-// Botao de atualizacao: so anota o pedido, quem executa e o loop()
-void comandoAtualizar(AdafruitIO_Data *data) {
-  String valor = data->toString();
-  if (valor == "1" || valor == "ON" || valor == "atualizar") {
-    pedidoAtualizacao = true;
-    Serial.println("Pedido de atualizacao recebido");
-  }
+  return credRede.length() && credApiKey.length() && credEmail.length();
 }
 
 float pontoOrvalho(float temp, float umidade) {
@@ -144,22 +124,31 @@ bool baixarManifesto(String &versaoNova, String &urlFirmware) {
   return versaoNova != "" && urlFirmware != "";
 }
 
-// Roda logo no boot, antes de conectar ao Adafruit IO.
+bool conectarWiFi() {
+  if (WiFi.status() == WL_CONNECTED) return true;
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(credRede.c_str(), credSenha.c_str());
+  unsigned long inicio = millis();
+  bool estadoLed = false;
+  while (WiFi.status() != WL_CONNECTED && millis() - inicio < 30000) {
+    estadoLed = !estadoLed;
+    digitalWrite(LED_BUILTIN, estadoLed ? LOW : HIGH);
+    delay(250);
+    Serial.print(".");
+  }
+  Serial.println();
+  digitalWrite(LED_BUILTIN, HIGH); // apaga quando encontra a rede
+  return WiFi.status() == WL_CONNECTED;
+}
+
+// Roda logo no boot, antes de qualquer outra conexao.
 // Assim o download usa a memoria toda, sem outra conexao TLS disputando.
 void atualizarNoBootSePedido() {
   if (!LittleFS.exists("/atualizar.flag")) return;
   LittleFS.remove("/atualizar.flag");
 
   Serial.println("Pedido de atualizacao encontrado. Conectando ao Wi-Fi...");
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(credRede.c_str(), credSenha.c_str());
-  unsigned long inicio = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - inicio < 30000) {
-    delay(250);
-    Serial.print(".");
-  }
-  Serial.println();
-  if (WiFi.status() != WL_CONNECTED) {
+  if (!conectarWiFi()) {
     Serial.println("Wi-Fi nao conectou para atualizar.");
     return;
   }
@@ -193,17 +182,103 @@ void atualizarNoBootSePedido() {
   Serial.println("Atualizacao falhou. Voltando a operacao normal.");
 }
 
-// Botao do Adafruit: anota o pedido na flash e reinicia.
-// Quem baixa de verdade e atualizarNoBootSePedido(), sem o Adafruit no caminho.
-void verificarAtualizacao() {
-  feedStatusAtualizacao->save("Reiniciando para atualizar...");
-  io->run();
-  delay(1000);
-  File f = LittleFS.open("/atualizar.flag", "w");
-  if (f) {
-    f.print("1");
-    f.close();
+bool loginFirebase() {
+  if (idToken.length() && millis() < tokenExpiraEm) return true;
+  WiFiClientSecure cliente;
+  cliente.setInsecure();
+  HTTPClient http;
+  http.setTimeout(15000);
+  String url = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + credApiKey;
+  http.begin(cliente, url);
+  http.addHeader("Content-Type", "application/json");
+  String corpo = "{\"email\":\"" + credEmail + "\",\"password\":\"" + credSenhaEsp + "\",\"returnSecureToken\":true}";
+  int codigo = http.POST(corpo);
+  String resposta = http.getString();
+  http.end();
+  if (codigo != 200) {
+    Serial.print("Login Firebase falhou: ");
+    Serial.println(codigo);
+    Serial.println(resposta);
+    return false;
   }
+  idToken = extrairJson(resposta, "idToken");
+  tokenExpiraEm = millis() + 50UL * 60UL * 1000UL;
+  Serial.println("Login Firebase OK");
+  return idToken.length() > 0;
+}
+
+int requisicaoFirebase(String metodo, String caminho, String corpo, String *respostaOut = nullptr) {
+  if (!conectarWiFi() || !loginFirebase()) return -1;
+  WiFiClientSecure cliente;
+  cliente.setInsecure();
+  HTTPClient http;
+  http.setTimeout(15000);
+  String url = String("https://") + FIREBASE_HOST + caminho + ".json?auth=" + idToken;
+  http.begin(cliente, url);
+  http.addHeader("Content-Type", "application/json");
+  int codigo;
+  if (metodo == "PUT") codigo = http.PUT(corpo);
+  else if (metodo == "POST") codigo = http.POST(corpo);
+  else codigo = http.GET();
+  if (respostaOut) *respostaOut = http.getString();
+  http.end();
+  if (codigo == 401 || codigo == 403) idToken = "";
+  return codigo;
+}
+
+String montarJsonLeitura() {
+  float tempDHT = dht.readTemperature();
+  float umidade = dht.readHumidity();
+  float tempBMP = bmpAtivo ? bmp.readTemperature() : NAN;
+  float pressaoLocal = bmpAtivo ? bmp.readPressure() / 100.0F : NAN;
+  float pressao = bmpAtivo ? bmp.seaLevelForAltitude(ALTITUDE_LOCAL, pressaoLocal) : NAN;
+  float orvalho = (!isnan(tempDHT) && !isnan(umidade)) ? pontoOrvalho(tempDHT, umidade) : NAN;
+  int luz = map(analogRead(pinoLDR), 0, 1023, 0, 100);
+  time_t agora = time(nullptr);
+
+  String json = "{";
+  json += "\"versao\":\"" + String(VERSAO) + "\",";
+  json += "\"timestamp\":" + String((unsigned long)agora) + ",";
+  json += "\"tempDHT\":" + String(tempDHT, 2) + ",";
+  json += "\"tempBMP\":" + String(tempBMP, 2) + ",";
+  json += "\"umidade\":" + String(umidade, 1) + ",";
+  json += "\"pressao\":" + String(pressao, 2) + ",";
+  json += "\"orvalho\":" + String(orvalho, 2) + ",";
+  json += "\"luz\":" + String(luz);
+  json += "}";
+  return json;
+}
+
+void enviarLeitura(bool historico) {
+  String json = montarJsonLeitura();
+  int codigo = requisicaoFirebase(historico ? "POST" : "PUT",
+                                  historico ? "/estacao/historico" : "/estacao/atual",
+                                  json);
+  Serial.print(historico ? "Historico" : "Atual");
+  Serial.print(": HTTP ");
+  Serial.println(codigo);
+}
+
+// Comando de atualizacao agora vem do Firebase.
+// Anota o pedido na flash e reinicia; quem baixa e atualizarNoBootSePedido().
+void consultarComando() {
+  String resposta;
+  int codigo = requisicaoFirebase("GET", "/comando/atualizar", "", &resposta);
+  if (codigo != 200) return;
+  long comando = resposta.toInt();
+  if (comando <= 0) return;
+
+  long ultimo = 0;
+  File f = LittleFS.open("/ultimo-comando.txt", "r");
+  if (f) { ultimo = f.readString().toInt(); f.close(); }
+  if (comando <= ultimo) return;
+
+  File g = LittleFS.open("/ultimo-comando.txt", "w");
+  if (g) { g.print(comando); g.close(); }
+  File flag = LittleFS.open("/atualizar.flag", "w");
+  if (flag) { flag.print("1"); flag.close(); }
+  Serial.println("Comando de atualizacao recebido. Reiniciando...");
+  delay(1000);
   ESP.restart();
 }
 
@@ -235,92 +310,36 @@ void setup() {
 
   atualizarNoBootSePedido();
 
-  io = new AdafruitIO_WiFi(credUsuario.c_str(), credChave.c_str(),
-                           credRede.c_str(), credSenha.c_str());
-  feedTempDHT = io->feed("temp-dht");
-  feedTempBMP = io->feed("temp-bmp");
-  feedUmid    = io->feed("umidade");
-  feedPres    = io->feed("pressao");
-  feedLuz     = io->feed("luminosidade");
-  feedLed     = io->feed("led");
-  feedOrvalho = io->feed("ponto-orvalho");
-  feedVersao  = io->feed("versao");
-  feedAtualizar = io->feed("atualizar");
-  // Status usa o mesmo feed da versao (limite de feeds do plano gratuito)
-  feedStatusAtualizacao = io->feed("versao");
-
-  Serial.print("Conectando ao Adafruit IO");
-  io->connect();
-  feedLed->onMessage(controlarLedRemoto);
-  feedAtualizar->onMessage(comandoAtualizar);
-
-  bool estadoPisca = false;
-  while (io->status() < AIO_CONNECTED) {
-    estadoPisca = !estadoPisca;
-    digitalWrite(LED_BUILTIN, estadoPisca ? LOW : HIGH);
-    Serial.print(".");
-    delay(250);
+  Serial.print("Conectando ao Wi-Fi");
+  if (conectarWiFi()) {
+    Serial.print("Conectado! IP: ");
+    Serial.println(WiFi.localIP());
   }
 
-  Serial.println("\nConectado!");
+  configTime(-3 * 3600, 0, "pool.ntp.org", "time.google.com");
 
-  digitalWrite(LED_BUILTIN, LOW);
-  delay(5000);
-  digitalWrite(LED_BUILTIN, HIGH);
+ 
 
-  feedLed->get();
-  feedVersao->save(String(VERSAO));
+  loginFirebase();
+  enviarLeitura(false);
   Serial.print("Versao: "); Serial.println(VERSAO);
+  ultimoEnvio = millis();
+  ultimoHistorico = millis();
+  ultimaConsultaComando = millis();
 }
 
 void loop() {
-  io->run();
-
-  if (pedidoAtualizacao) {
-    pedidoAtualizacao = false;
-    verificarAtualizacao();
-  }
-
   if (millis() - ultimoEnvio >= intervaloEnvio) {
     ultimoEnvio = millis();
-
-    float tempDHT = dht.readTemperature();
-    float umidade = dht.readHumidity();
-
-    if (!isnan(tempDHT)) {
-      feedTempDHT->save(tempDHT);
-      Serial.print("Temp DHT11: "); Serial.println(tempDHT);
-    }
-
-    if (!isnan(umidade)) {
-      feedUmid->save(umidade);
-      Serial.print("Umidade: "); Serial.println(umidade);
-    }
-
-    if (!isnan(tempDHT) && !isnan(umidade)) {
-      float orvalho = pontoOrvalho(tempDHT, umidade);
-      feedOrvalho->save(orvalho);
-      Serial.print("Ponto de orvalho: "); Serial.println(orvalho);
-    }
-
-    if (bmpAtivo) {
-      float tempBMP = bmp.readTemperature();
-      float pressaoLocal = bmp.readPressure() / 100.0F;
-      float pressaoNivelMar = bmp.seaLevelForAltitude(ALTITUDE_LOCAL, pressaoLocal);
-
-      feedTempBMP->save(tempBMP);
-      feedPres->save(pressaoNivelMar);
-
-      Serial.print("Temp BMP280: "); Serial.println(tempBMP);
-      Serial.print("Pressao Local: "); Serial.print(pressaoLocal); Serial.println(" hPa");
-      Serial.print("Pressao Nivel do Mar: "); Serial.print(pressaoNivelMar); Serial.println(" hPa");
-    }
-
-    int leituraLDR = analogRead(pinoLDR);
-    int luzPorcentagem = map(leituraLDR, 0, 1023, 0, 100);
-    feedLuz->save(luzPorcentagem);
-    Serial.print("Luz: "); Serial.print(luzPorcentagem); Serial.println("%");
-
-    Serial.println("-------------------------");
+    enviarLeitura(false);
   }
+  if (millis() - ultimoHistorico >= intervaloHistorico) {
+    ultimoHistorico = millis();
+    enviarLeitura(true);
+  }
+  if (millis() - ultimaConsultaComando >= intervaloComando) {
+    ultimaConsultaComando = millis();
+    consultarComando();
+  }
+  delay(100);
 }
