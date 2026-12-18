@@ -1,4 +1,4 @@
-// Estacao Meteorologica BES - versao 0.4.0
+// Estacao Meteorologica BES - versao 0.4.1
 // Firebase no lugar do Adafruit IO. Credenciais na caixa 3 (LittleFS).
 // Parte de atualizacao preservada da 0.3.5 provada.
 
@@ -14,7 +14,7 @@
 #include <time.h>
 
 const float ALTITUDE_LOCAL = 488.0;
-const char* VERSAO = "0.4.0";
+const char* VERSAO = "0.4.1";
 
 // Manifesto de atualizacao no GitHub publico
 const char* URL_MANIFESTO =
@@ -37,7 +37,7 @@ unsigned long ultimoEnvio = 0;
 unsigned long ultimoHistorico = 0;
 unsigned long ultimaConsultaComando = 0;
 const unsigned long intervaloEnvio = 15000;
-const unsigned long intervaloHistorico = 300000;
+const unsigned long intervaloHistorico = 60000;
 const unsigned long intervaloComando = 60000;
 
 bool carregarCredenciais() {
@@ -318,10 +318,9 @@ void setup() {
 
   configTime(-3 * 3600, 0, "pool.ntp.org", "time.google.com");
 
- 
-
   loginFirebase();
   enviarLeitura(false);
+  enviarLeitura(true);
   Serial.print("Versao: "); Serial.println(VERSAO);
   ultimoEnvio = millis();
   ultimoHistorico = millis();
