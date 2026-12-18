@@ -179,27 +179,36 @@ function taxaSaturada(t, p) {
   const denominador = 1 + 0.622 * Lv * Lv * r / (Cp * Rd * tk * tk);
   return g / Cp * numerador / denominador;
 }
+function thetaE(t, td, p) {
+  // Temperatura potencial equivalente (Bolton, 1980), em kelvin.
+  const tk = t + 273.15;
+  const r = razaoMistura(td, p) * 1000; // g/kg
+  const lcl = calcularLCL(t, td, p);
+  const tlcl = lcl.t + 273.15;
+  const theta = tk * Math.pow(1000 / p, 0.2854 * (1 - 0.00028 * r));
+  return theta * Math.exp((3.376 / tlcl - 0.00254) * r * (1 + 0.00081 * r));
+}
 function trajetoriaParcela(pontos) {
   const sfc = pontos[0];
   const lcl = calcularLCL(sfc.t, sfc.td, sfc.p);
   const theta = (sfc.t + 273.15) * Math.pow(1000 / sfc.p, kappa);
+  const thetaEParcela = thetaE(sfc.t, sfc.td, sfc.p);
   const trajetoria = [];
-  let tParcela = sfc.t;
 
   for (let p = Math.floor(sfc.p); p >= 100; p -= 2) {
+    let tParcela;
     if (p >= lcl.p) {
       tParcela = theta * Math.pow(p / 1000, kappa) - 273.15;
     } else {
-      const pAnterior = p + 2;
-      const tAmbAnt = interpolarLogP(pontos, pAnterior, "t");
-      const tAmb = interpolarLogP(pontos, p, "t");
-      const zAnt = interpolarLogP(pontos, pAnterior, "altura");
-      const z = interpolarLogP(pontos, p, "altura");
-      let dz = z - zAnt;
-      if (!Number.isFinite(dz) || dz <= 0) {
-        dz = Rd * ((tAmbAnt + tAmb) / 2 + 273.15) / g * Math.log(pAnterior / p);
+      // Acima do LCL, a parcela saturada conserva theta-e.
+      // Resolve a temperatura por bissecao.
+      let baixo = -90, alto = 45;
+      for (let i = 0; i < 42; i++) {
+        const meio = (baixo + alto) / 2;
+        if (thetaE(meio, meio, p) < thetaEParcela) baixo = meio;
+        else alto = meio;
       }
-      tParcela -= taxaSaturada(tParcela, pAnterior) * dz;
+      tParcela = (baixo + alto) / 2;
     }
     const tdParcela = p >= lcl.p ? sfc.td : tParcela;
     trajetoria.push({ p, t: tParcela, td: tdParcela });
@@ -274,7 +283,18 @@ function calcularIndices(pontos) {
     }
     return { u: u / n, v: v / n };
   }
-  const movimento = ventoMedio(6000);
+  // Movimento da tempestade estilo Bunkers (desvio de 7,5 m/s do vento
+  // medio 0-6 km, perpendicular ao cisalhamento 0-6 km). Referencia
+  // classica do hemisferio norte, como no SHARPpy; corrigir o sinal do
+  // desvio para o hemisferio sul fica como estudo futuro.
+  const ventoMedio6 = ventoMedio(6000);
+  const cisU = interpolarAltura(pontos, 6000, "u") - pontos[0].u;
+  const cisV = interpolarAltura(pontos, 6000, "v") - pontos[0].v;
+  const cisMag = Math.hypot(cisU, cisV) || 1;
+  const movimento = {
+    u: ventoMedio6.u + 7.5 * cisV / cisMag,
+    v: ventoMedio6.v - 7.5 * cisU / cisMag
+  };
   function srh(zMax) {
     let soma = 0;
     for (let z = 0; z < zMax; z += 250) {
@@ -315,7 +335,9 @@ function calcularIndices(pontos) {
     cape, cin, lclP: lcl.p, lclAltura: alturaLcl, lfc, el, alturaEl,
     li, pw, lapse03: lapse(0, 3000), lapse36: lapse(3000, 6000),
     shear1: cisalhamento(1000), shear3: cisalhamento(3000), shear6,
-    srh1, srh3, stp, ship, alturaZero, trajetoria
+    srh1, srh3, stp, ship, alturaZero, trajetoria,
+    movimentoVel: Math.hypot(movimento.u, movimento.v) * 3.6,
+    movimentoDir: (Math.atan2(-movimento.u, -movimento.v) * 180 / Math.PI + 360) % 360
   };
 }
 
@@ -421,12 +443,20 @@ function desenharOmega(pontos) {
   const x0 = 770;
   ctx.strokeStyle = "#555";
   ctx.beginPath(); ctx.moveTo(x0, TOPO); ctx.lineTo(x0, BASE); ctx.stroke();
+  ctx.strokeStyle = "#7a4a8c"; ctx.setLineDash([4, 5]);
+  for (const dx of [-30, 30]) {
+    ctx.beginPath(); ctx.moveTo(x0 + dx, TOPO); ctx.lineTo(x0 + dx, BASE); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.fillStyle = "#b48cc9"; ctx.font = "11px monospace";
+  ctx.fillText("-10", x0 - 42, TOPO + 12);
+  ctx.fillText("+10", x0 + 18, TOPO + 12);
   for (const pt of pontos) {
     if (!Number.isFinite(pt.omega)) continue;
     const y = yPressao(pt.p);
     // Open-Meteo entrega velocidade vertical em m/s: positivo = subida.
     // Convertido para uma escala visual semelhante ao ômega do SHARPpy.
-    const largura = Math.max(-28, Math.min(28, pt.omega * 90));
+    const largura = Math.max(-38, Math.min(38, pt.omega * 300));
     ctx.fillStyle = largura >= 0 ? "#e33" : "#36c";
     ctx.fillRect(x0, y - 3, largura, 6);
   }
@@ -442,10 +472,17 @@ function marcador(p, texto, cor) {
 function desenharHodografo(pontos) {
   const c = document.getElementById("hodografo");
   const x = c.getContext("2d");
-  const cx = 230, cy = 230, escala = 2.1;
+  const cx = 230, cy = 230;
+  let maiorVento = 20;
+  for (let z = 0; z <= 8000; z += 500) {
+    maiorVento = Math.max(maiorVento,
+      Math.hypot(interpolarAltura(pontos, z, "u"), interpolarAltura(pontos, z, "v")) * 3.6);
+  }
+  const teto = maiorVento <= 40 ? 40 : maiorVento <= 60 ? 60 : maiorVento <= 80 ? 80 : 100;
+  const escala = 205 / teto;
   x.fillStyle = "#000"; x.fillRect(0, 0, c.width, c.height);
   x.strokeStyle = "#333"; x.fillStyle = "#aaa"; x.font = "11px monospace";
-  for (const r of [20,40,60,80,100]) {
+  for (let r = 10; r <= teto; r += 10) {
     x.beginPath(); x.arc(cx, cy, r * escala, 0, 2 * Math.PI); x.stroke();
     x.fillText(r, cx + r * escala - 8, cy - 4);
   }
@@ -467,13 +504,14 @@ function desenharHodografo(pontos) {
     i === 0 ? x.moveTo(px, py) : x.lineTo(px, py);
   });
   x.stroke();
-  const cores = [[0,"#fff","SFC"],[1000,"#f33","1 km"],[3000,"#3f3","3 km"],[6000,"#39f","6 km"]];
-  for (const [z, cor, rotulo] of cores) {
+  const cores = [[0,"#fff","SFC",-34,-10],[1000,"#f33","1 km",10,-14],
+                 [3000,"#3f3","3 km",10,16],[6000,"#39f","6 km",-38,18]];
+  for (const [z, cor, rotulo, dx, dy] of cores) {
     const a = amostras.find(s => s.z === z);
     const px = cx + a.u * escala, py = cy - a.v * escala;
     x.fillStyle = cor;
     x.beginPath(); x.arc(px, py, 5, 0, 2 * Math.PI); x.fill();
-    x.fillText(rotulo, px + 8, py - 6);
+    x.fillText(rotulo, px + dx, py + dy);
   }
   x.lineWidth = 1;
 }
@@ -510,7 +548,15 @@ function renderizar(i) {
   marcador(ind.lclP, "LCL", "#6f6");
   marcador(ind.lfc, "LFC", "#ffdf6b");
   marcador(ind.el, "EL", "#f6f");
-  for (const pt of pontos) desenharBarbela(692, yPressao(pt.p), pt.vento, pt.direcao);
+  // Barbelas interpoladas a cada 25 hPa, como no SHARPpy, em vez de so
+  // nos niveis padrao que o modelo entrega.
+  for (let p = Math.floor(pontos[0].p / 25) * 25; p >= 100; p -= 25) {
+    const u = interpolarLogP(pontos, p, "u");
+    const v = interpolarLogP(pontos, p, "v");
+    const vel = Math.hypot(u, v) * 3.6;
+    const dir = (Math.atan2(-u, -v) * 180 / Math.PI + 360) % 360;
+    desenharBarbela(692, yPressao(p), vel, dir);
+  }
   desenharOmega(pontos);
   desenharHodografo(pontos);
 
@@ -535,6 +581,7 @@ function renderizar(i) {
     cartao("SRH 0–3 km", fmt(ind.srh3), "m²/s²"),
     cartao("STP experimental", fmt(ind.stp, 2)),
     cartao("SHIP experimental", fmt(ind.ship, 2)),
+    cartao("Movimento da tempestade", fmt(ind.movimentoDir) + "° / " + fmt(ind.movimentoVel), "km/h"),
     cartao("CAPE do modelo", fmt(h.cape?.[i]), "J/kg")
   ].join("");
 
