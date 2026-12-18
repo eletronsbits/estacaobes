@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Estação BES — Radar e satélite</title>
+<style>
+  * { box-sizing:border-box; }
+  body { background:#0b0b0b; color:#eee; font-family:ui-monospace,Consolas,monospace; margin:0; padding:12px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  h2 { font-size:15px; margin:0 0 8px; color:#9fd8ff; cursor:pointer; }
+  .grade { display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:8px; max-width:1500px; margin:8px auto; }
+  .caixa { background:#000; border:1px solid #1683c7; padding:8px; }
+  .nota { color:#aaa; font-size:12px; line-height:1.5; }
+  .explicacao { display:none; color:#c9d1d9; font-size:13px; line-height:1.6; margin:8px 0; }
+  .explicacao.aberta { display:block; }
+  img { width:100%; display:block; }
+  a { color:#8ac249; }
+  nav a { margin-right:14px; }
+</style>
+</head>
+<body>
+<h1>Radar e satélite — Boa Esperança do Sul</h1>
+<nav>
+  <a href="index.html">Sondagem</a>
+  <a href="estacao.html">Estação</a>
+  <a href="radar.html">Radar e satélite</a>
+</nav>
+
+<div class="grade">
+  <section class="caixa">
+    <h2>Radar IPMet/UNESP</h2>
+    <div class="explicacao">O radar de Bauru enxerga a chuva que já está caindo num raio de centenas de quilômetros. Verde é chuva fraca, amarelo moderada, vermelho forte. A animação mostra para onde as células estão andando: se o vermelho vem na direção de Boa Esperança, é hora do guarda-chuva. Atualiza a cada poucos minutos.</div>
+    <img id="radarIpmet" alt="Animação do radar meteorológico do IPMet/UNESP">
+    <p class="nota">Fonte: <a href="https://ipmetradar.com.br/" target="_blank" rel="noopener">IPMet/UNESP</a>,
+    imagem atualizada a cada 5 minutos.
+    <a href="https://www.ipmetradar.com.br/alerta/ppigis/index.php" target="_blank" rel="noopener">Abrir o radar interativo</a>.<br>
+    Projeto comunitário, sem caráter oficial. Alertas oficiais: IPMet e Defesa Civil.</p>
+  </section>
+
+  <section class="caixa">
+    <h2>Satélite GOES — NOAA</h2>
+    <div class="explicacao">O satélite GOES-East, da NOAA, fotografa a América do Sul a cada 10 minutos. Ele vê a nuvem nascendo antes de virar chuva no radar: torres brancas crescendo à tarde são as pancadas de amanhã se formando. Radar mostra a chuva de agora; satélite mostra a de daqui a pouco.</div>
+    <p class="nota">Imagens oficiais no visualizador da NOAA:</p>
+    <p><a href="https://www.star.nesdis.noaa.gov/GOES/sector.php?sat=G16&sector=sa" target="_blank" rel="noopener">GOES-East — América do Sul (NOAA)</a></p>
+    <p><a href="https://www.star.nesdis.noaa.gov/GOES/sector_band.php?sat=G16&sector=sa&band=GEOCOLOR&length=12" target="_blank" rel="noopener">Animação colorida GeoColor</a></p>
+    <p><a href="https://www.star.nesdis.noaa.gov/GOES/sector_band.php?sat=G16&sector=sa&band=13&length=12" target="_blank" rel="noopener">Infravermelho — topo das nuvens</a></p>
+    <p class="nota">Fonte: NOAA/NESDIS. Projeto comunitário, sem caráter oficial.</p>
+  </section>
+</div>
+
+<script>
+"use strict";
+document.querySelectorAll("h2").forEach(h => {
+  const caixa = h.nextElementSibling;
+  if (caixa && caixa.classList.contains("explicacao")) {
+    h.title = "Clique para explicar";
+    h.addEventListener("click", () => caixa.classList.toggle("aberta"));
+  }
+});
+const img = document.getElementById("radarIpmet");
+function atualizarRadar() {
+  img.src = "https://www.ipmetradar.com.br/imagens/anima-survei/ppi.gif?t=" + Date.now();
+}
+atualizarRadar();
+setInterval(atualizarRadar, 5 * 60 * 1000);
+</script>
+</body>
+</html>
