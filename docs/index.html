@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Estação BES — Sondagem ECMWF</title>
+<title>Estação BES — Sondagem</title>
 <style>
   * { box-sizing:border-box; }
   body { background:#0b0b0b; color:#eee; font-family:ui-monospace,Consolas,monospace; margin:0; padding:12px; }
@@ -35,10 +35,15 @@
 <body>
 <div class="topo">
   <div>
-    <h1>Sondagem ECMWF — Boa Esperança do Sul</h1>
-    <div id="status">Buscando dados do modelo europeu...</div>
+    <h1>Sondagem — Boa Esperança do Sul</h1>
+    <div id="status">Buscando dados do modelo...</div><div id="estacaoStatus" class="nota"></div>
   </div>
   <div class="controles">
+    <label>Modelo <select id="modelo">
+      <option value="ecmwf">ECMWF (europeu)</option>
+      <option value="gfs">GFS (americano)</option>
+      <option value="dwd-icon">ICON (alemão)</option>
+    </select></label>
     <button id="anterior" title="Horário anterior">◀</button>
     <label>Horário <select id="horario"></select></label>
     <button id="proximo" title="Próximo horário">▶</button>
@@ -86,6 +91,14 @@
     </section>
 
     <section class="caixa">
+      <h2>Modelo × estação (híbrida)</h2>
+      <div id="hibrida"></div>
+      <p class="nota">A híbrida troca a superfície do modelo pela temperatura e
+      orvalho medidos agora pela estação BES e recalcula a parcela. Só vale
+      para o horário atual; nos outros horários ela é só referência.</p>
+    </section>
+
+    <section class="caixa">
       <h2>Leitura rápida</h2>
       <p id="leitura" class="nota"></p>
       <p class="nota">
@@ -96,6 +109,23 @@
     </section>
   </div>
 
+</div>
+
+<div class="larga inferior">
+  <section class="caixa">
+    <h2>Perfil vertical completo</h2>
+    <div id="perfil"></div>
+  </section>
+  <section class="caixa">
+    <h2>Vento relativo à tempestade</h2>
+    <div id="ventoRelativo"></div>
+  </section>
+  <section class="caixa">
+    <h2>Camada de entrada efetiva</h2>
+    <div id="efetiva"></div>
+    <p class="nota">Camada onde uma parcela ainda tem CAPE acima de 100 J/kg e
+    CIN acima de -250 J/kg. É de onde a tempestade realmente respira.</p>
+  </section>
 </div>
 
 <script>
@@ -111,6 +141,7 @@ const ESQ = 62, DIR = 650, TOPO = 24, BASE = 676;
 const P_TOPO = 100, P_BASE = 1000;
 
 let dadosGlobais = null;
+let leituraEstacao = null;
 
 function yPressao(p) {
   const f = Math.log(P_BASE / p) / Math.log(P_BASE / P_TOPO);
@@ -429,6 +460,37 @@ function calcularIndices(pontos) {
     Math.max(0.01, Math.hypot(cis500u, cis500v) * Math.hypot(relU, relV));
   const anguloCritico = Math.acos(Math.max(-1, Math.min(1, cosAng))) * 180 / Math.PI;
   const shear6 = cisalhamento(6000);
+  const ehi1 = cape * srh(1000) / 160000;
+  const ehi3 = cape * srh(3000) / 160000;
+  const cisVetor6 = Math.hypot(cisU, cisV);
+  const brn = cisVetor6 > 0.5 ? cape / (0.5 * cisVetor6 * cisVetor6) : null;
+  // Camada de entrada efetiva: origens com CAPE > 100 e CIN > -250.
+  let efetivaBase = null, efetivaTopo = null;
+  for (let z = 0; z <= 3000; z += 250) {
+    const origem = {
+      p: interpolarAltura(pontos, z, "p"),
+      t: interpolarAltura(pontos, z, "t"),
+      td: interpolarAltura(pontos, z, "td"),
+      altura: pontos[0].altura + z
+    };
+    const e = energiaParcela(pontos, origem);
+    if (e.cape > 100 && e.cin > -250) {
+      if (efetivaBase === null) efetivaBase = z;
+      efetivaTopo = z;
+    }
+  }
+  function ventoRelativoTexto(z1, z2) {
+    let u = 0, v = 0, n = 0;
+    for (let z = z1; z <= z2; z += 250) {
+      u += interpolarAltura(pontos, z, "u") - movimento.u;
+      v += interpolarAltura(pontos, z, "v") - movimento.v;
+      n++;
+    }
+    u /= n; v /= n;
+    const vel = Math.hypot(u, v) * 3.6;
+    const dir = (Math.atan2(-u, -v) * 180 / Math.PI + 360) % 360;
+    return fmt(dir) + "° / " + fmt(vel) + " km/h";
+  }
   const srh1 = srh(1000), srh3 = srh(3000);
   const stp = Math.max(0,
     (cape / 1500) *
@@ -454,7 +516,12 @@ function calcularIndices(pontos) {
     dcape, indiceK, totalTotals, anguloCritico,
     ventoMedio1: ventoMedioTexto(1000),
     ventoMedio3: ventoMedioTexto(3000),
-    ventoMedio6: ventoMedioTexto(6000)
+    ventoMedio6: ventoMedioTexto(6000),
+    ehi1, ehi3, brn, efetivaBase, efetivaTopo,
+    srWind01: ventoRelativoTexto(0, 1000),
+    srWind03: ventoRelativoTexto(0, 3000),
+    srWind46: ventoRelativoTexto(4000, 6000),
+    movimento
   };
 }
 
@@ -710,6 +777,9 @@ function renderizar(i) {
     cartao("Vento médio 0–1 km", ind.ventoMedio1),
     cartao("Vento médio 0–3 km", ind.ventoMedio3),
     cartao("Vento médio 0–6 km", ind.ventoMedio6),
+    cartao("EHI 0–1 km", fmt(ind.ehi1, 2)),
+    cartao("EHI 0–3 km", fmt(ind.ehi3, 2)),
+    cartao("BRN", ind.brn === null ? "—" : fmt(ind.brn, 1)),
     cartao("CAPE do modelo", fmt(h.cape?.[i]), "J/kg")
   ].join("");
 
@@ -742,6 +812,49 @@ function renderizar(i) {
     cartao("Correção Brasil", "pendente")
   ].join("");
 
+  // Perfil vertical completo em tabela.
+  document.getElementById("perfil").innerHTML =
+    "<table><tr><th>Nível</th><th>Altura</th><th>Temp</th><th>Orvalho</th>" +
+    "<th>UR</th><th>Vento</th><th>Ômega</th></tr>" +
+    pontos.map(pt => {
+      const ur = Math.min(100, es(pt.td) / es(pt.t) * 100);
+      return `<tr><td>${fmt(pt.p)} hPa</td><td>${fmt(pt.altura)} m</td>` +
+        `<td>${fmt(pt.t,1)} °C</td><td>${fmt(pt.td,1)} °C</td>` +
+        `<td>${fmt(ur)}%</td><td>${fmt(pt.direcao)}° / ${fmt(pt.vento)} km/h</td>` +
+        `<td>${Number.isFinite(pt.omega) ? fmt(pt.omega,2) : "—"}</td></tr>`;
+    }).join("") + "</table>";
+  document.getElementById("ventoRelativo").innerHTML =
+    "<table><tr><th>Camada</th><th>Vento relativo</th></tr>" +
+    `<tr><td>0–1 km</td><td>${ind.srWind01}</td></tr>` +
+    `<tr><td>0–3 km</td><td>${ind.srWind03}</td></tr>` +
+    `<tr><td>4–6 km</td><td>${ind.srWind46}</td></tr></table>`;
+  document.getElementById("efetiva").innerHTML =
+    ind.efetivaBase === null
+      ? "<p class='nota'>Nenhuma camada com energia suficiente neste horário.</p>"
+      : `<table><tr><th>Base</th><th>Topo</th></tr><tr><td>${ind.efetivaBase} m</td><td>${ind.efetivaTopo} m</td></tr></table>`;
+  // Sondagem hibrida: superficie da estacao no lugar da do modelo.
+  const caixaHibrida = document.getElementById("hibrida");
+  if (leituraEstacao) {
+    const origemHibrida = {
+      p: pontos[0].p,
+      t: leituraEstacao.tempBMP,
+      td: leituraEstacao.orvalho,
+      altura: pontos[0].altura
+    };
+    const hib = energiaParcela(pontos, origemHibrida);
+    caixaHibrida.innerHTML =
+      "<table><tr><th></th><th>Modelo</th><th>Estação</th></tr>" +
+      `<tr><td>Temperatura</td><td>${fmt(pontos[0].t,1)} °C</td><td>${fmt(leituraEstacao.tempBMP,1)} °C</td></tr>` +
+      `<tr><td>Orvalho</td><td>${fmt(pontos[0].td,1)} °C</td><td>${fmt(leituraEstacao.orvalho,1)} °C</td></tr>` +
+      `<tr><td>CAPE</td><td>${fmt(ind.cape)} J/kg</td><td>${fmt(hib.cape)} J/kg</td></tr>` +
+      `<tr><td>CIN</td><td>${fmt(ind.cin)} J/kg</td><td>${fmt(hib.cin)} J/kg</td></tr>` +
+      `<tr><td>LCL</td><td>${fmt(ind.lclAltura)} m</td><td>${fmt(hib.lclAltura)} m</td></tr></table>`;
+    // Parcela hibrida desenhada em ciano tracejado sobre o Skew-T.
+    linhaPerfil(hib.trajetoria, "t", "#22d3ee", 2, [3, 4]);
+  } else {
+    caixaHibrida.innerHTML = "<p class='nota'>Estação sem leitura recente.</p>";
+  }
+
   document.getElementById("leitura").textContent =
     `Superfície do modelo: ${fmt(pontos[0].t,1)} °C, orvalho de ${fmt(pontos[0].td,1)} °C ` +
     `e pressão de ${fmt(pontos[0].p,1)} hPa. CAPE calculado de ${fmt(ind.cape)} J/kg, ` +
@@ -749,7 +862,7 @@ function renderizar(i) {
 
 }
 
-async function iniciar() {
+async function iniciar(modelo) {
   const variaveis = [
     "temperature_2m", "dew_point_2m", "surface_pressure",
     "wind_speed_10m", "wind_direction_10m", "cape"
@@ -761,7 +874,7 @@ async function iniciar() {
       `geopotential_height_${n}hPa`, `vertical_velocity_${n}hPa`
     );
   }
-  const url = "https://api.open-meteo.com/v1/ecmwf" +
+  const url = "https://api.open-meteo.com/v1/" + (modelo || "ecmwf") +
     `?latitude=${LAT}&longitude=${LON}` +
     "&hourly=" + variaveis.join(",") +
     "&forecast_days=2&timezone=America%2FSao_Paulo";
@@ -770,7 +883,20 @@ async function iniciar() {
   if (!resposta.ok) throw new Error("Open-Meteo respondeu " + resposta.status);
   dadosGlobais = await resposta.json();
 
+  try {
+    const rEst = await fetch("https://estacaobes-default-rtdb.firebaseio.com/estacao/atual.json");
+    const est = await rEst.json();
+    const idade = est && est.timestamp ? Date.now() / 1000 - est.timestamp : 999999;
+    leituraEstacao = idade < 900 ? est : null;
+    document.getElementById("estacaoStatus").textContent = leituraEstacao
+      ? "Estação agora: " + fmt(est.tempBMP,1) + " °C, orvalho " + fmt(est.orvalho,1) +
+        " °C, pressão " + fmt(est.pressao,1) + " hPa (versão " + est.versao + ")"
+      : "Estação sem leitura recente para a híbrida.";
+  } catch (e) {
+    leituraEstacao = null;
+  }
   const seletor = document.getElementById("horario");
+  seletor.innerHTML = "";
   const agora = new Date();
   let inicial = dadosGlobais.hourly.time.findIndex(t => new Date(t) > agora) - 1;
   if (inicial < 0) inicial = 0;
@@ -810,9 +936,15 @@ async function iniciar() {
   renderizar(inicial);
 }
 
-iniciar().catch(erro => {
-  document.getElementById("status").textContent = "Erro ao buscar dados: " + erro.message;
-});
+function carregarModelo() {
+  const modelo = document.getElementById("modelo").value;
+  document.getElementById("status").textContent = "Buscando dados do modelo...";
+  iniciar(modelo).catch(erro => {
+    document.getElementById("status").textContent = "Erro ao buscar dados: " + erro.message;
+  });
+}
+document.getElementById("modelo").addEventListener("change", carregarModelo);
+carregarModelo();
 </script>
 </body>
 </html>
