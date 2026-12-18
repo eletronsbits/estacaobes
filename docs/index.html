@@ -772,6 +772,13 @@ function cartao(rotulo, valor, unidade = "") {
 }
 function renderizar(i) {
   const h = dadosGlobais.hourly;
+  // Longe do relogio, a correcao perde o sentido e desliga sozinha.
+  if (corrigirComEstacao &&
+      Math.abs(new Date(h.time[i]).getTime() - Date.now()) > 90 * 60 * 1000) {
+    corrigirComEstacao = false;
+    document.getElementById("corrigirEstacao").textContent =
+      "Corrigir com a estação: desligado";
+  }
   const pontos = [{
     p: h.surface_pressure[i], altura: dadosGlobais.elevation,
     t: h.temperature_2m[i], td: h.dew_point_2m[i],
@@ -1121,7 +1128,22 @@ document.getElementById("corrigirEstacao").addEventListener("click", () => {
   document.getElementById("corrigirEstacao").textContent =
     "Corrigir com a estação: " + (corrigirComEstacao ? "ligado" : "desligado");
   const seletor = document.getElementById("horario");
-  if (dadosGlobais) renderizar(Number(seletor.value));
+  if (dadosGlobais) {
+    if (corrigirComEstacao) {
+      // Correcao so faz sentido perto do relogio: pula para a hora mais proxima.
+      const agora = Date.now();
+      let melhor = 0, menor = Infinity;
+      dadosGlobais.hourly.time.forEach((t, i) => {
+        const d = Math.abs(new Date(t).getTime() - agora);
+        if (d < menor) { menor = d; melhor = i; }
+      });
+      seletor.value = String(melhor);
+      renderizar(melhor);
+      atualizarConsenso(melhor);
+    } else {
+      renderizar(Number(seletor.value));
+    }
+  }
 });
 
 const EXPLICACOES_SECAO = {
