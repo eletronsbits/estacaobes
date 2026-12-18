@@ -77,11 +77,11 @@ function grafico(c,chave){
  if(pts.length<2){ctx.fillStyle="#8b949e";ctx.fillText("Sem histórico ainda",20,40);return}
  const vals=pts.map(p=>p[chave]),min=Math.min(...vals),max=Math.max(...vals),faixa=(max-min)||1;
  ctx.strokeStyle="#1f9bd1";ctx.lineWidth=2;ctx.beginPath();
- pts.forEach((p,i)=>{const x=45+i*(c.width-60)/(pts.length-1),y=c.height-28-((p[chave]-min)/faixa)*(c.height-55);i?ctx.lineTo(x,y):ctx.moveTo(x,y)});
+ const agora=Date.now()/1000;pts.forEach((p,i)=>{const x=45+((p.timestamp-corte)/(agora-corte))*(c.width-60),y=c.height-28-((p[chave]-min)/faixa)*(c.height-55);i?ctx.lineTo(x,y):ctx.moveTo(x,y)});
  ctx.stroke();
  ctx.fillStyle="#ccc";ctx.font="12px system-ui";
  ctx.fillText(fmt(max,1),5,20);ctx.fillText(fmt(min,1),5,c.height-28);
- const t0=new Date(pts[0].timestamp*1000),t1=new Date(pts[pts.length-1].timestamp*1000);
+ const t0=new Date(corte*1000),t1=new Date();
  ctx.fillText(t0.toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"}),45,c.height-8);
  const fim=t1.toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"});
  ctx.fillText(fim,c.width-50,c.height-8);
