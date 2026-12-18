@@ -20,6 +20,7 @@
   .valor{font-size:42px;font-weight:300}.unidade{font-size:18px;color:#ddd}
   .minmax{display:flex;justify-content:space-between;color:#ccc;font-size:12px;padding:0 18px}
   canvas{width:100%;height:190px;display:block}
+  .periodos{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.periodos button{background:#161b22;color:#fff;border:1px solid #444;padding:8px 14px}.periodos button.ativo{background:#8ac249;color:#000}
   .rodape{display:flex;gap:14px;align-items:center;margin-top:20px}
   button{background:#8ac249;border:0;border-radius:6px;padding:16px 28px;font-weight:700;cursor:pointer}
   .versao{border:1px solid #444;border-radius:8px;padding:18px 34px}
@@ -33,6 +34,7 @@
   </div>
   <div class="status" id="status">Carregando…</div>
 </div>
+<div class="periodos" id="periodos"></div>
 <div id="conteudo"></div>
 <div class="rodape">
   <button id="atualizar" title="Requer login de administrador">Update</button>
@@ -45,7 +47,8 @@ const secoes=[
  ["DHT 11",[["tempDHT","Temperatura","°C",0,50,1],["umidade","Umidade","%",0,100,0],["orvalho","Ponto de orvalho","°C",0,30,2]]],
  ["LDR",[["luz","Luminosidade","%",0,100,0]]]
 ];
-let atual=null,historico=[];
+let atual=null,historico=[],periodoHoras=24;
+const periodos=[[1,"1 hora"],[6,"6 horas"],[24,"24 horas"],[168,"7 dias"],[720,"30 dias"]];
 function fmt(v,c){return v==null||isNaN(v)?"—":Number(v).toFixed(c).replace(".",",")}
 function medidor(v,min,max){
  const p=Math.max(0,Math.min(1,((v??min)-min)/(max-min)));
@@ -69,7 +72,7 @@ function desenhar(){
  document.getElementById("versao").textContent=atual?.versao||"—";
 }
 function grafico(c,chave){
- const ctx=c.getContext("2d"),pts=historico.filter(p=>typeof p[chave]==="number");
+ const corte=Date.now()/1000-periodoHoras*3600;const ctx=c.getContext("2d"),pts=historico.filter(p=>p.timestamp>=corte&&typeof p[chave]==="number");
  ctx.clearRect(0,0,c.width,c.height);
  if(pts.length<2){ctx.fillStyle="#8b949e";ctx.fillText("Sem histórico ainda",20,40);return}
  const vals=pts.map(p=>p[chave]),min=Math.min(...vals),max=Math.max(...vals),faixa=(max-min)||1;
@@ -87,7 +90,7 @@ async function carregar(){
  try{
   const [a,h]=await Promise.all([
    fetch(BASE+"/estacao/atual.json").then(r=>r.json()),
-   fetch(BASE+"/estacao/historico.json?orderBy=\"$key\"&limitToLast=288").then(r=>r.json())
+   fetch(BASE+"/estacao/historico.json?orderBy=\"$key\"&limitToLast=10080").then(r=>r.json())
   ]);
   atual=a;historico=h?Object.values(h).filter(p=>p&&p.timestamp).sort((x,y)=>x.timestamp-y.timestamp):[];
   desenhar();
@@ -96,6 +99,11 @@ async function carregar(){
    (atual?.timestamp?" · última leitura "+new Date(atual.timestamp*1000).toLocaleString("pt-BR"):"");
  }catch(e){document.getElementById("status").textContent="Erro ao buscar dados."}
 }
+function desenharPeriodos(){
+ document.getElementById("periodos").innerHTML=periodos.map(([h,rotulo])=>`<button data-horas="${h}" class="${h===periodoHoras?"ativo":""}">${rotulo}</button>`).join("");
+ document.querySelectorAll("#periodos button").forEach(b=>b.onclick=()=>{periodoHoras=Number(b.dataset.horas);desenharPeriodos();desenhar()});
+}
+desenharPeriodos();
 document.getElementById("atualizar").onclick=()=>alert("O botão de atualização será ligado ao login de administrador na próxima etapa.");
 carregar();setInterval(carregar,15000);
 </script>
