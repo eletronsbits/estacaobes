@@ -29,6 +29,10 @@
   .indice span { color:#aaa; font-size:12px; }
   .risco { font-size:24px; font-weight:bold; padding:12px; text-align:center; border:1px solid #555; }
   .nota { color:#aaa; font-size:12px; line-height:1.5; }
+  .indice { cursor:pointer; }
+  .indice .explicacao { display:none; color:#c9d1d9; font-size:12px; line-height:1.5; margin-top:6px; }
+  .indice.aberto .explicacao { display:block; }
+  .consenso { font-size:18px; font-weight:bold; padding:10px; text-align:center; border:1px solid #555; margin-bottom:8px; }
   @media (max-width:1000px) { .grade { grid-template-columns:1fr; } }
 </style>
 </head>
@@ -48,6 +52,7 @@
     <label>Horário <select id="horario"></select></label>
     <button id="proximo" title="Próximo horário">▶</button>
     <button id="animar" title="Animar horários">Animar</button>
+    <button id="corrigirEstacao" title="Trocar a superfície do modelo pela leitura da estação">Corrigir com a estação: desligado</button>
   </div>
 </div>
 
@@ -63,6 +68,15 @@
       <h2>Hodógrafo — vento por altura</h2>
       <canvas id="hodografo" width="460" height="460"></canvas>
       <div class="nota">Eixos em km/h. Pontos coloridos: superfície, 1 km, 3 km e 6 km acima do solo.</div>
+    </section>
+
+    <section class="caixa">
+      <h2>Consenso dos 3 modelos</h2>
+      <div id="consenso" class="consenso">Comparando ECMWF, GFS e ICON...</div>
+      <div id="consensoTabela"></div>
+      <p class="nota">Cada modelo vota se o ambiente favorece pancada forte neste
+      horário, pelo CAPE, água precipitável e CIN dele. Três votos iguais é
+      sinal forte; voto dividido é o modelo pedindo desconfiança.</p>
     </section>
 
     <section class="caixa">
@@ -142,6 +156,7 @@ const P_TOPO = 100, P_BASE = 1000;
 
 let dadosGlobais = null;
 let leituraEstacao = null;
+let corrigirComEstacao = false;
 
 function yPressao(p) {
   const f = Math.log(P_BASE / p) / Math.log(P_BASE / P_TOPO);
@@ -700,8 +715,46 @@ function desenharHodografo(pontos) {
   x.lineWidth = 1;
 }
 
+const LEGENDAS = {
+  "CAPE superfície": "Energia disponível para a parcela da superfície subir. Acima de 1000 J/kg já é ambiente de tempestade; acima de 2500, energia de sobra.",
+  "CIN": "Energia que segura a parcela no chão, a tampa. Perto de zero, qualquer aquecimento dispara nuvem. Muito negativo, precisa de frente ou convergência para furar.",
+  "Índice levantado (LI)": "Diferença entre o ar em 500 hPa e a parcela que subiu. Negativo é instável; abaixo de -6, instabilidade forte.",
+  "Água precipitável": "Se todo o vapor da coluna virasse chuva, quantos milímetros cairiam. Acima de 40 mm, pancada vira enxurrada fácil.",
+  "LCL": "Altura onde a parcela satura e a nuvem começa, a base da nuvem. Baixo, abaixo de 1000 m, favorece tempestade e tornado.",
+  "LFC": "Nível onde a parcela fica mais quente que o ambiente e sobe sozinha. Quanto mais baixo, mais fácil a tempestade nascer.",
+  "Nível de equilíbrio": "Topo onde a parcela para de subir, o teto da tempestade. Quanto mais alto, nuvem mais profunda.",
+  "Altura do 0 °C": "Onde a temperatura cruza zero. Granizo cresce acima dela; quanto mais baixa, mais chance de granizo chegar ao chão sem derreter.",
+  "Lapso 0–3 km": "Quanto a temperatura cai com a altura perto do chão. Acima de 7 °C/km, ar bem instável para rajada.",
+  "Lapso 3–6 km": "Queda de temperatura na média troposfera. Acima de 7 °C/km favorece granizo.",
+  "Cisalhamento 0–1 km": "Quanto o vento muda no primeiro quilômetro. É o que gira a tempestade perto do chão; acima de 35 km/h merece atenção para tornado.",
+  "Cisalhamento 0–3 km": "Mudança do vento até 3 km. Ajuda a organizar a tempestade e separar subida de descida.",
+  "Cisalhamento 0–6 km": "Mudança do vento até 6 km, o organizador clássico. Abaixo de 35 km/h, célula pulsante; acima de 55, supercélula entra no jogo.",
+  "SRH 0–1 km": "Helicidade relativa à tempestade perto do chão, o combustível do giro. Acima de 100 m²/s² já é sério para tornado.",
+  "SRH 0–3 km": "Helicidade até 3 km. Mede quanto o vento girando com a altura alimenta a rotação da tempestade.",
+  "STP experimental": "Índice composto de tornado do SHARPpy, versão simplificada nossa. Perto de 1 ou acima, ambiente favorável a tornado se houver supercélula.",
+  "SHIP experimental": "Índice composto de granizo grande, versão simplificada. Perto de 1 ou acima, granizo grande possível.",
+  "Movimento da tempestade": "Para onde e a que velocidade uma tempestade organizada se deslocaria, pelo método Bunkers.",
+  "CAPE camada mista (ML)": "CAPE usando a média dos primeiros 500 m em vez da superfície quente. É o número mais honesto para comparar com o Pivotal.",
+  "CIN camada mista": "A tampa vista pela parcela de camada mista.",
+  "LCL camada mista": "Base da nuvem vista pela parcela de camada mista.",
+  "CAPE mais instável (MU)": "CAPE da parcela mais energética dos primeiros 300 hPa. Importa quando a tempestade nasce acima de uma camada fria.",
+  "DCAPE": "Energia da corrente descendente, o que empurra o vento para fora da tempestade. Acima de 800 J/kg, rajada forte provável.",
+  "Índice K": "Índice clássico de pancada e trovoada. Acima de 30, trovoada provável; acima de 35, pancada forte.",
+  "Total Totals": "Outro índice clássico de tempestade. Acima de 45, tempestade provável; acima de 50, severa possível.",
+  "Ângulo crítico": "Ângulo entre o cisalhamento perto do chão e o vento que entra na tempestade. Perto de 90 graus é o arranjo clássico de tornado.",
+  "Vento médio 0–1 km": "Vento médio da camada baixa, direção de onde vem e velocidade.",
+  "Vento médio 0–3 km": "Vento médio até 3 km, ajuda a estimar para onde a chuva se desloca.",
+  "Vento médio 0–6 km": "Vento médio da camada profunda, base do movimento da tempestade.",
+  "EHI 0–1 km": "Combina CAPE e helicidade baixa num número só. Acima de 1, ambiente que merece respeito para tornado.",
+  "EHI 0–3 km": "Combina CAPE e helicidade até 3 km.",
+  "BRN": "Razão entre energia de subida e cisalhamento. Valores muito altos só dizem que o cisalhamento é quase zero.",
+  "CAPE do modelo": "CAPE que o próprio modelo calculou por dentro. Serve de conferência para o nosso cálculo."
+};
 function cartao(rotulo, valor, unidade = "") {
-  return `<div class="indice"><span>${rotulo}</span><b>${valor}${unidade ? " " + unidade : ""}</b></div>`;
+  const explicacao = LEGENDAS[rotulo] || "";
+  return `<div class="indice" onclick="this.classList.toggle('aberto')" title="Clique para explicar">` +
+    `<span>${rotulo}</span><b>${valor}${unidade ? " " + unidade : ""}</b>` +
+    (explicacao ? `<div class="explicacao">${explicacao}</div>` : "") + `</div>`;
 }
 function renderizar(i) {
   const h = dadosGlobais.hourly;
@@ -723,6 +776,11 @@ function renderizar(i) {
     });
   }
   for (const pt of pontos) Object.assign(pt, ventoUV(pt.vento, pt.direcao));
+  const superficieModelo = { t: pontos[0].t, td: pontos[0].td };
+  if (corrigirComEstacao && leituraEstacao) {
+    pontos[0].t = leituraEstacao.tempBMP;
+    pontos[0].td = leituraEstacao.orvalho;
+  }
 
   const ind = calcularIndices(pontos);
   desenharGrade();
@@ -745,7 +803,8 @@ function renderizar(i) {
   desenharHodografo(pontos);
 
   document.getElementById("status").textContent =
-    "Válido para " + h.time[i].replace("T", " às ") + "h — ECMWF via Open-Meteo";
+    "Válido para " + h.time[i].replace("T", " às ") + "h — via Open-Meteo" +
+    (corrigirComEstacao && leituraEstacao ? " · superfície corrigida pela estação BES" : "");
 
   document.getElementById("indices").innerHTML = [
     cartao("CAPE superfície", fmt(ind.cape), "J/kg"),
@@ -779,7 +838,7 @@ function renderizar(i) {
     cartao("Vento médio 0–6 km", ind.ventoMedio6),
     cartao("EHI 0–1 km", fmt(ind.ehi1, 2)),
     cartao("EHI 0–3 km", fmt(ind.ehi3, 2)),
-    cartao("BRN", ind.brn === null ? "—" : fmt(ind.brn, 1)),
+    cartao("BRN", ind.brn === null || ind.brn > 200 ? "alto (sem cisalhamento)" : fmt(ind.brn, 1)),
     cartao("CAPE do modelo", fmt(h.cape?.[i]), "J/kg")
   ].join("");
 
@@ -844,8 +903,8 @@ function renderizar(i) {
     const hib = energiaParcela(pontos, origemHibrida);
     caixaHibrida.innerHTML =
       "<table><tr><th></th><th>Modelo</th><th>Estação</th></tr>" +
-      `<tr><td>Temperatura</td><td>${fmt(pontos[0].t,1)} °C</td><td>${fmt(leituraEstacao.tempBMP,1)} °C</td></tr>` +
-      `<tr><td>Orvalho</td><td>${fmt(pontos[0].td,1)} °C</td><td>${fmt(leituraEstacao.orvalho,1)} °C</td></tr>` +
+      `<tr><td>Temperatura</td><td>${fmt(superficieModelo.t,1)} °C</td><td>${fmt(leituraEstacao.tempBMP,1)} °C</td></tr>` +
+      `<tr><td>Orvalho</td><td>${fmt(superficieModelo.td,1)} °C</td><td>${fmt(leituraEstacao.orvalho,1)} °C</td></tr>` +
       `<tr><td>CAPE</td><td>${fmt(ind.cape)} J/kg</td><td>${fmt(hib.cape)} J/kg</td></tr>` +
       `<tr><td>CIN</td><td>${fmt(ind.cin)} J/kg</td><td>${fmt(hib.cin)} J/kg</td></tr>` +
       `<tr><td>LCL</td><td>${fmt(ind.lclAltura)} m</td><td>${fmt(hib.lclAltura)} m</td></tr></table>`;
@@ -862,6 +921,71 @@ function renderizar(i) {
 
 }
 
+
+async function atualizarConsenso(indiceHora) {
+  const modelos = [["ecmwf","ECMWF"],["gfs","GFS"],["dwd-icon","ICON"]];
+  const variaveis = ["temperature_2m","dew_point_2m","surface_pressure",
+    "wind_speed_10m","wind_direction_10m","cape","precipitation"];
+  for (const n of NIVEIS) {
+    variaveis.push(`temperature_${n}hPa`, `dew_point_${n}hPa`,
+      `wind_speed_${n}hPa`, `wind_direction_${n}hPa`,
+      `geopotential_height_${n}hPa`, `vertical_velocity_${n}hPa`);
+  }
+  const resultados = [];
+  for (const [codigo, nome] of modelos) {
+    try {
+      const url = "https://api.open-meteo.com/v1/" + codigo +
+        `?latitude=${LAT}&longitude=${LON}&hourly=` + variaveis.join(",") +
+        "&forecast_days=2&timezone=America%2FSao_Paulo";
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(r.status);
+      const d = await r.json();
+      const h = d.hourly;
+      const i = Math.min(indiceHora, h.time.length - 1);
+      const pontos = [{
+        p: h.surface_pressure[i], altura: d.elevation,
+        t: h.temperature_2m[i], td: h.dew_point_2m[i],
+        vento: h.wind_speed_10m[i], direcao: h.wind_direction_10m[i], omega: null
+      }];
+      for (const n of NIVEIS) {
+        pontos.push({ p: n, altura: h[`geopotential_height_${n}hPa`][i],
+          t: h[`temperature_${n}hPa`][i], td: h[`dew_point_${n}hPa`][i],
+          vento: h[`wind_speed_${n}hPa`][i], direcao: h[`wind_direction_${n}hPa`][i],
+          omega: h[`vertical_velocity_${n}hPa`]?.[i] ?? null });
+      }
+      for (const pt of pontos) Object.assign(pt, ventoUV(pt.vento, pt.direcao));
+      const ind = calcularIndices(pontos);
+      const chuva = h.precipitation ? h.precipitation[i] : null;
+      const vota = ind.cape > 800 && ind.pw > 35 && ind.cin > -100;
+      resultados.push({ nome, cape: ind.cape, pw: ind.pw, cin: ind.cin,
+        shear6: ind.shear6, chuva, vota });
+    } catch (e) {
+      resultados.push({ nome, erro: true });
+    }
+  }
+  const validos = resultados.filter(r => !r.erro);
+  const votos = validos.filter(r => r.vota).length;
+  const caixa = document.getElementById("consenso");
+  if (!validos.length) {
+    caixa.textContent = "Modelos indisponíveis agora.";
+  } else if (votos === validos.length) {
+    caixa.textContent = votos + " de " + validos.length + " modelos: ambiente de pancada forte";
+    caixa.style.background = "#5a4a00";
+  } else if (votos === 0) {
+    caixa.textContent = "0 de " + validos.length + " modelos: sem pancada forte";
+    caixa.style.background = "#173d1d";
+  } else {
+    caixa.textContent = votos + " de " + validos.length + " modelos: divididos, desconfie";
+    caixa.style.background = "#333";
+  }
+  document.getElementById("consensoTabela").innerHTML =
+    "<table><tr><th>Modelo</th><th>CAPE</th><th>Água</th><th>CIN</th><th>Chuva</th><th>Voto</th></tr>" +
+    resultados.map(r => r.erro
+      ? `<tr><td>${r.nome}</td><td colspan="5">indisponível</td></tr>`
+      : `<tr><td>${r.nome}</td><td>${fmt(r.cape)}</td><td>${fmt(r.pw,1)} mm</td>` +
+        `<td>${fmt(r.cin)}</td><td>${r.chuva === null ? "—" : fmt(r.chuva,1) + " mm"}</td>` +
+        `<td>${r.vota ? "pancada" : "não"}</td></tr>`).join("") + "</table>";
+}
 async function iniciar(modelo) {
   const variaveis = [
     "temperature_2m", "dew_point_2m", "surface_pressure",
@@ -934,6 +1058,8 @@ async function iniciar(modelo) {
   });
 
   renderizar(inicial);
+  atualizarConsenso(inicial);
+  seletor.addEventListener("change", () => atualizarConsenso(Number(seletor.value)));
 }
 
 function carregarModelo() {
@@ -944,6 +1070,13 @@ function carregarModelo() {
   });
 }
 document.getElementById("modelo").addEventListener("change", carregarModelo);
+document.getElementById("corrigirEstacao").addEventListener("click", () => {
+  corrigirComEstacao = !corrigirComEstacao;
+  document.getElementById("corrigirEstacao").textContent =
+    "Corrigir com a estação: " + (corrigirComEstacao ? "ligado" : "desligado");
+  const seletor = document.getElementById("horario");
+  if (dadosGlobais) renderizar(Number(seletor.value));
+});
 carregarModelo();
 </script>
 </body>
