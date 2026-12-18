@@ -1,6 +1,7 @@
-// Estacao Meteorologica BES - versao 0.4.1
+// Estacao Meteorologica BES - versao 0.4.3
 // Firebase no lugar do Adafruit IO. Credenciais na caixa 3 (LittleFS).
 // Parte de atualizacao preservada da 0.3.5 provada.
+// Novidade: devolve o numero do ultimo comando executado.
 
 #include <ESP8266WiFi.h>
 #include <Wire.h>
@@ -14,7 +15,7 @@
 #include <time.h>
 
 const float ALTITUDE_LOCAL = 488.0;
-const char* VERSAO = "0.4.2";
+const char* VERSAO = "0.4.3";
 
 // Manifesto de atualizacao no GitHub publico
 const char* URL_MANIFESTO =
@@ -36,6 +37,7 @@ const int pinoLDR = A0;
 unsigned long ultimoEnvio = 0;
 unsigned long ultimoHistorico = 0;
 unsigned long ultimaConsultaComando = 0;
+long ultimoComandoExecutado = 0;
 const unsigned long intervaloEnvio = 15000;
 const unsigned long intervaloHistorico = 60000;
 const unsigned long intervaloComando = 60000;
@@ -245,7 +247,8 @@ String montarJsonLeitura() {
   json += "\"pressao\":" + String(pressao, 2) + ",";
   json += "\"orvalho\":" + String(orvalho, 2) + ",";
   json += "\"luz\":" + String(luz) + ",";
-  json += "\"sinal\":" + String(WiFi.RSSI());
+  json += "\"sinal\":" + String(WiFi.RSSI()) + ",";
+  json += "\"comando\":" + String(ultimoComandoExecutado);
   json += "}";
   return json;
 }
@@ -317,6 +320,9 @@ void setup() {
   }
   Serial.print("Credenciais lidas. Rede: ");
   Serial.println(credRede);
+
+  File fc = LittleFS.open("/ultimo-comando.txt", "r");
+  if (fc) { ultimoComandoExecutado = fc.readString().toInt(); fc.close(); }
 
   atualizarNoBootSePedido();
 
