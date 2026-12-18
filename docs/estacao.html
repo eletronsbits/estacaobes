@@ -25,9 +25,13 @@
   .minmax{display:flex;justify-content:space-between;color:#ccc;font-size:12px;padding:0 18px}
   canvas{width:100%;height:190px;display:block}
   .periodos{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.periodos button{background:#161b22;color:#fff;border:1px solid #444;padding:8px 14px}.periodos button.ativo{background:#8ac249;color:#000}
-  .rodape{display:flex;gap:14px;align-items:center;margin-top:20px}
+  .rodape{display:flex;gap:14px;align-items:center;margin-top:20px;flex-wrap:wrap}
   button{background:#8ac249;border:0;border-radius:6px;padding:16px 28px;font-weight:700;cursor:pointer}
+  button:disabled{opacity:.55;cursor:wait}
   .versao{border:1px solid #444;border-radius:8px;padding:18px 34px}
+  .login{display:none;gap:8px;align-items:center;flex-wrap:wrap}
+  .login input{background:#161b22;color:#fff;border:1px solid #444;border-radius:6px;padding:14px}
+  .estado{color:#8b949e;font-size:13px}
 </style>
 </head>
 <body>
@@ -41,11 +45,18 @@
 <div class="periodos" id="periodos"></div>
 <div id="conteudo"></div>
 <div class="rodape">
-  <button id="atualizar" title="Requer login de administrador">Update</button>
+  <button id="atualizar" title="Requer senha de administrador">Update</button>
   <div class="versao" id="versao">—</div>
+  <div class="login" id="login">
+    <input id="senha" type="password" placeholder="Senha de administrador" autocomplete="current-password">
+    <button id="entrar">Entrar e atualizar</button>
+  </div>
+  <div class="estado" id="estadoUpdate"></div>
 </div>
 <script>
 const BASE="https://estacaobes-default-rtdb.firebaseio.com";
+const API_KEY="COLE_SUA_API_KEY_AQUI";
+const ADMIN_EMAIL="admin@estacaobes.local";
 const secoes=[
  ["BMP 280",[["tempBMP","Temperatura","°C",0,50,1],["pressao","Pressão","hPa",980,1040,2]]],
  ["DHT 11",[["tempDHT","Temperatura","°C",0,50,1],["umidade","Umidade","%",0,100,0],["orvalho","Ponto de orvalho","°C",0,30,2]]],
@@ -111,7 +122,70 @@ function desenharPeriodos(){
  document.querySelectorAll("#periodos button").forEach(b=>b.onclick=()=>{periodoHoras=Number(b.dataset.horas);desenharPeriodos();desenhar()});
 }
 desenharPeriodos();
-document.getElementById("atualizar").onclick=()=>alert("O botão de atualização será ligado ao login de administrador na próxima etapa.");
+const btnUpdate=document.getElementById("atualizar");
+const caixaLogin=document.getElementById("login");
+const estadoUpdate=document.getElementById("estadoUpdate");
+function mostrarEstado(texto){estadoUpdate.textContent=texto}
+async function loginAdmin(){
+ const senha=document.getElementById("senha").value;
+ if(!senha){mostrarEstado("Digite a senha.");return null}
+ mostrarEstado("Entrando…");
+ const r=await fetch("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key="+API_KEY,{
+  method:"POST",headers:{"Content-Type":"application/json"},
+  body:JSON.stringify({email:ADMIN_EMAIL,password:senha,returnSecureToken:true})
+ });
+ const dados=await r.json();
+ if(!r.ok||!dados.idToken){mostrarEstado("Senha incorreta ou login recusado.");return null}
+ sessionStorage.setItem("tokenAdmin",dados.idToken);
+ document.getElementById("senha").value="";
+ caixaLogin.style.display="none";
+ return dados.idToken;
+}
+async function enviarComando(token){
+ const versaoAntes=atual?.versao||"";
+ const comandoAtual=await fetch(BASE+"/comando/atualizar.json").then(r=>r.json()).catch(()=>0);
+ const novoComando=(Number(comandoAtual)||0)+1;
+ mostrarEstado("Enviando comando…");
+ const r=await fetch(BASE+"/comando/atualizar.json?auth="+encodeURIComponent(token),{
+  method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(novoComando)
+ });
+ if(!r.ok){mostrarEstado("O Firebase recusou o comando. Faça login de novo.");sessionStorage.removeItem("tokenAdmin");return}
+ btnUpdate.disabled=true;btnUpdate.textContent="Atualizando…";
+ mostrarEstado("Comando enviado. Aguardando o ESP…");
+ const inicio=Date.now();let viuOffline=false;
+ const vigia=setInterval(async()=>{
+  try{
+   const a=await fetch(BASE+"/estacao/atual.json").then(x=>x.json());
+   const idade=a?.timestamp?Date.now()/1000-a.timestamp:999999;
+   if(idade>25){viuOffline=true;mostrarEstado("ESP reiniciando / baixando…")}
+   else if(a?.versao&&a.versao!==versaoAntes){
+    clearInterval(vigia);btnUpdate.disabled=false;btnUpdate.textContent="Update";
+    mostrarEstado("Versão "+a.versao+" confirmada.");carregar();
+   }else if(viuOffline&&idade<=25){
+    clearInterval(vigia);btnUpdate.disabled=false;btnUpdate.textContent="Update";
+    mostrarEstado("ESP voltou na versão "+(a?.versao||versaoAntes)+". Se era pra atualizar, pode ser cache do manifesto; tente de novo em alguns minutos.");carregar();
+   }
+  }catch(e){}
+  if(Date.now()-inicio>180000){
+   clearInterval(vigia);btnUpdate.disabled=false;btnUpdate.textContent="Update";
+   mostrarEstado("Ainda sem confirmação. Confira se a estação voltou no painel.");
+  }
+ },5000);
+}
+btnUpdate.onclick=async()=>{
+ const token=sessionStorage.getItem("tokenAdmin");
+ if(token){await enviarComando(token);return}
+ caixaLogin.style.display="flex";
+ document.getElementById("senha").focus();
+ mostrarEstado("Digite a senha de administrador para atualizar.");
+};
+document.getElementById("entrar").onclick=async()=>{
+ const token=await loginAdmin();
+ if(token)await enviarComando(token);
+};
+document.getElementById("senha").addEventListener("keydown",e=>{
+ if(e.key==="Enter")document.getElementById("entrar").click();
+});
 carregar();setInterval(carregar,15000);
 </script>
 </body>
