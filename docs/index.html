@@ -11,8 +11,11 @@
   h2 { font-size:15px; margin:0 0 8px; color:#9fd8ff; }
   .topo { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; }
   select, button { background:#1b1b1b; color:#eee; border:1px solid #555; padding:6px 10px; font:inherit; }
-  .grade { display:grid; grid-template-columns:minmax(0,820px) minmax(320px,520px); gap:8px; align-items:start; justify-content:center; }
-  .caixa { background:#000; border:1px solid #1683c7; padding:8px; margin-bottom:8px; overflow:auto; }
+  .grade { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:8px; align-items:start; max-width:1500px; margin:0 auto; }
+  main, aside { display:contents; }
+  .caixa-skew { grid-column:span 7; }
+  .caixa-lateral { grid-column:span 5; }
+  .caixa { background:#000; border:1px solid #1683c7; padding:8px; overflow:auto; }
   .controles { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
   .controles button { cursor:pointer; min-width:42px; }
   .controles button:hover { background:#173d57; }
@@ -32,8 +35,11 @@
   .indice { cursor:pointer; }
   .indice .explicacao { display:none; color:#c9d1d9; font-size:12px; line-height:1.5; margin-top:6px; }
   .indice.aberto .explicacao { display:block; }
+  h2 { cursor:pointer; }
+  .explicacao-secao { display:none; color:#c9d1d9; font-size:13px; line-height:1.6; margin:8px 0; }
+  .explicacao-secao.aberta { display:block; }
   .consenso { font-size:18px; font-weight:bold; padding:10px; text-align:center; border:1px solid #555; margin-bottom:8px; }
-  @media (max-width:1000px) { .grade { grid-template-columns:1fr; } }
+  @media (max-width:1000px) { .grade { grid-template-columns:1fr; } .caixa-skew,.caixa-lateral { grid-column:span 1; } }
 </style>
 </head>
 <body>
@@ -58,19 +64,20 @@
 
 <div class="grade">
   <main>
-    <section class="caixa">
+    <section class="caixa caixa-skew">
+      <h2>Gráfico Skew-T</h2>
       <canvas id="skewt" width="820" height="720"></canvas>
     </section>
   </main>
 
   <aside>
-    <section class="caixa">
+    <section class="caixa caixa-lateral">
       <h2>Hodógrafo — vento por altura</h2>
       <canvas id="hodografo" width="460" height="460"></canvas>
       <div class="nota">Eixos em km/h. Pontos coloridos: superfície, 1 km, 3 km e 6 km acima do solo.</div>
     </section>
 
-    <section class="caixa">
+    <section class="caixa caixa-lateral">
       <h2>Consenso dos 3 modelos</h2>
       <div id="consenso" class="consenso">Comparando ECMWF, GFS e ICON...</div>
       <div id="consensoTabela"></div>
@@ -79,7 +86,7 @@
       sinal forte; voto dividido é o modelo pedindo desconfiança.</p>
     </section>
 
-    <section class="caixa">
+    <section class="caixa caixa-lateral">
       <h2>Tipo provável de risco</h2>
       <div id="risco" class="risco">—</div>
       <p id="riscoTexto" class="nota"></p>
@@ -115,7 +122,7 @@
     <section class="caixa">
       <h2>Leitura rápida</h2>
       <p id="leitura" class="nota"></p>
-      <p class="nota">
+      <p class="nota" id="fonteNota">
         Fonte: ECMWF IFS 0,25° via Open-Meteo. Grade regional de aproximadamente
         25 km. Índices calculados no navegador a partir do perfil do modelo;
         valores experimentais, não é uma sondagem oficial.
@@ -125,7 +132,7 @@
 
 </div>
 
-<div class="larga inferior">
+<div class="inferior" style="max-width:1500px;margin:8px auto 0;">
   <section class="caixa">
     <h2>Perfil vertical completo</h2>
     <div id="perfil"></div>
@@ -157,6 +164,9 @@ const P_TOPO = 100, P_BASE = 1000;
 let dadosGlobais = null;
 let leituraEstacao = null;
 let corrigirComEstacao = false;
+let ouvintesRegistrados = false;
+let consensoSeq = 0;
+const consensoCache = new Map();
 
 function yPressao(p) {
   const f = Math.log(P_BASE / p) / Math.log(P_BASE / P_TOPO);
@@ -748,7 +758,11 @@ const LEGENDAS = {
   "EHI 0–1 km": "Combina CAPE e helicidade baixa num número só. Acima de 1, ambiente que merece respeito para tornado.",
   "EHI 0–3 km": "Combina CAPE e helicidade até 3 km.",
   "BRN": "Razão entre energia de subida e cisalhamento. Valores muito altos só dizem que o cisalhamento é quase zero.",
-  "CAPE do modelo": "CAPE que o próprio modelo calculou por dentro. Serve de conferência para o nosso cálculo."
+  "CAPE do modelo": "CAPE que o próprio modelo calculou por dentro. Serve de conferência para o nosso cálculo.",
+  "Sinal para granizo": "Resumo do SHIP experimental: quanto maior, mais o ambiente favorece granizo grande, se a tempestade nascer.",
+  "Sinal para tornado": "Resumo do STP experimental: quanto maior, mais o ambiente favorece tornado, se houver supercélula.",
+  "Base histórica": "Ainda pendente: falta montar a lista de eventos passados para comparar a sondagem de hoje com dias parecidos, estilo SARS.",
+  "Correção Brasil": "Ainda pendente: os análogos começam com referência dos Estados Unidos só como escala e depois serão corrigidos para a realidade brasileira."
 };
 function cartao(rotulo, valor, unidade = "") {
   const explicacao = LEGENDAS[rotulo] || "";
@@ -777,12 +791,14 @@ function renderizar(i) {
   }
   for (const pt of pontos) Object.assign(pt, ventoUV(pt.vento, pt.direcao));
   const superficieModelo = { t: pontos[0].t, td: pontos[0].td };
+  const pontosModelo = pontos.map(pt => ({ ...pt }));
   if (corrigirComEstacao && leituraEstacao) {
     pontos[0].t = leituraEstacao.tempBMP;
     pontos[0].td = leituraEstacao.orvalho;
   }
 
   const ind = calcularIndices(pontos);
+  const indModelo = (corrigirComEstacao && leituraEstacao) ? calcularIndices(pontosModelo) : ind;
   desenharGrade();
   linhaPerfil(pontos, "t", "#f33");
   linhaPerfil(pontos, "td", "#3f3");
@@ -905,9 +921,9 @@ function renderizar(i) {
       "<table><tr><th></th><th>Modelo</th><th>Estação</th></tr>" +
       `<tr><td>Temperatura</td><td>${fmt(superficieModelo.t,1)} °C</td><td>${fmt(leituraEstacao.tempBMP,1)} °C</td></tr>` +
       `<tr><td>Orvalho</td><td>${fmt(superficieModelo.td,1)} °C</td><td>${fmt(leituraEstacao.orvalho,1)} °C</td></tr>` +
-      `<tr><td>CAPE</td><td>${fmt(ind.cape)} J/kg</td><td>${fmt(hib.cape)} J/kg</td></tr>` +
-      `<tr><td>CIN</td><td>${fmt(ind.cin)} J/kg</td><td>${fmt(hib.cin)} J/kg</td></tr>` +
-      `<tr><td>LCL</td><td>${fmt(ind.lclAltura)} m</td><td>${fmt(hib.lclAltura)} m</td></tr></table>`;
+      `<tr><td>CAPE</td><td>${fmt(indModelo.cape)} J/kg</td><td>${fmt(hib.cape)} J/kg</td></tr>` +
+      `<tr><td>CIN</td><td>${fmt(indModelo.cin)} J/kg</td><td>${fmt(hib.cin)} J/kg</td></tr>` +
+      `<tr><td>LCL</td><td>${fmt(indModelo.lclAltura)} m</td><td>${fmt(hib.lclAltura)} m</td></tr></table>`;
     // Parcela hibrida desenhada em ciano tracejado sobre o Skew-T.
     linhaPerfil(hib.trajetoria, "t", "#22d3ee", 2, [3, 4]);
   } else {
@@ -915,7 +931,7 @@ function renderizar(i) {
   }
 
   document.getElementById("leitura").textContent =
-    `Superfície do modelo: ${fmt(pontos[0].t,1)} °C, orvalho de ${fmt(pontos[0].td,1)} °C ` +
+    `Superfície ${corrigirComEstacao && leituraEstacao ? "da estação (corrigida)" : "do modelo"}: ${fmt(pontos[0].t,1)} °C, orvalho de ${fmt(pontos[0].td,1)} °C ` +
     `e pressão de ${fmt(pontos[0].p,1)} hPa. CAPE calculado de ${fmt(ind.cape)} J/kg, ` +
     `água precipitável de ${fmt(ind.pw,1)} mm e cisalhamento 0–6 km de ${fmt(ind.shear6)} km/h.`;
 
@@ -923,6 +939,15 @@ function renderizar(i) {
 
 
 async function atualizarConsenso(indiceHora) {
+  const seq = ++consensoSeq;
+  if (consensoCache.has(indiceHora)) {
+    const c = consensoCache.get(indiceHora);
+    const caixaCache = document.getElementById("consenso");
+    caixaCache.textContent = c.texto;
+    caixaCache.style.background = c.cor;
+    document.getElementById("consensoTabela").innerHTML = c.tabela;
+    return;
+  }
   const modelos = [["ecmwf","ECMWF"],["gfs","GFS"],["dwd-icon","ICON"]];
   const variaveis = ["temperature_2m","dew_point_2m","surface_pressure",
     "wind_speed_10m","wind_direction_10m","cape","precipitation"];
@@ -965,26 +990,31 @@ async function atualizarConsenso(indiceHora) {
   }
   const validos = resultados.filter(r => !r.erro);
   const votos = validos.filter(r => r.vota).length;
-  const caixa = document.getElementById("consenso");
+  let textoConsenso, corConsenso = "#333";
   if (!validos.length) {
-    caixa.textContent = "Modelos indisponíveis agora.";
+    textoConsenso = "Modelos indisponíveis agora.";
   } else if (votos === validos.length) {
-    caixa.textContent = votos + " de " + validos.length + " modelos: ambiente de pancada forte";
-    caixa.style.background = "#5a4a00";
+    textoConsenso = votos + " de " + validos.length + " modelos: ambiente de pancada forte";
+    corConsenso = "#5a4a00";
   } else if (votos === 0) {
-    caixa.textContent = "0 de " + validos.length + " modelos: sem pancada forte";
-    caixa.style.background = "#173d1d";
+    textoConsenso = "0 de " + validos.length + " modelos: sem pancada forte";
+    corConsenso = "#173d1d";
   } else {
-    caixa.textContent = votos + " de " + validos.length + " modelos: divididos, desconfie";
-    caixa.style.background = "#333";
+    textoConsenso = votos + " de " + validos.length + " modelos: divididos, desconfie";
   }
-  document.getElementById("consensoTabela").innerHTML =
+  const tabelaConsenso =
     "<table><tr><th>Modelo</th><th>CAPE</th><th>Água</th><th>CIN</th><th>Chuva</th><th>Voto</th></tr>" +
     resultados.map(r => r.erro
       ? `<tr><td>${r.nome}</td><td colspan="5">indisponível</td></tr>`
       : `<tr><td>${r.nome}</td><td>${fmt(r.cape)}</td><td>${fmt(r.pw,1)} mm</td>` +
         `<td>${fmt(r.cin)}</td><td>${r.chuva === null ? "—" : fmt(r.chuva,1) + " mm"}</td>` +
         `<td>${r.vota ? "pancada" : "não"}</td></tr>`).join("") + "</table>";
+  consensoCache.set(indiceHora, { texto: textoConsenso, cor: corConsenso, tabela: tabelaConsenso });
+  if (seq !== consensoSeq) return; // chegou tarde: outro horário já foi pedido
+  const caixa = document.getElementById("consenso");
+  caixa.textContent = textoConsenso;
+  caixa.style.background = corConsenso;
+  document.getElementById("consensoTabela").innerHTML = tabelaConsenso;
 }
 async function iniciar(modelo) {
   const variaveis = [
@@ -1031,35 +1061,46 @@ async function iniciar(modelo) {
     seletor.appendChild(op);
   });
   seletor.value = inicial;
-  seletor.addEventListener("change", () => renderizar(Number(seletor.value)));
+  const nomesModelo = { ecmwf: "ECMWF IFS 0,25°", gfs: "GFS", "dwd-icon": "ICON" };
+  document.getElementById("fonteNota").textContent =
+    "Fonte: " + (nomesModelo[modelo || "ecmwf"] || modelo) + " via Open-Meteo. " +
+    "Grade regional; índices calculados no navegador a partir do perfil do modelo; " +
+    "valores experimentais, não é uma sondagem oficial.";
 
-  function mudarHorario(delta) {
-    const novo = Math.max(0, Math.min(seletor.options.length - 1, Number(seletor.value) + delta));
-    seletor.value = novo;
-    renderizar(novo);
-  }
-  document.getElementById("anterior").addEventListener("click", () => mudarHorario(-1));
-  document.getElementById("proximo").addEventListener("click", () => mudarHorario(1));
-
-  let animacao = null;
-  const botaoAnimar = document.getElementById("animar");
-  botaoAnimar.addEventListener("click", () => {
-    if (animacao) {
-      clearInterval(animacao);
-      animacao = null;
-      botaoAnimar.textContent = "Animar";
-    } else {
-      botaoAnimar.textContent = "Parar";
-      animacao = setInterval(() => {
-        if (Number(seletor.value) >= seletor.options.length - 1) seletor.value = 0;
-        mudarHorario(1);
-      }, 900);
+  if (!ouvintesRegistrados) {
+    ouvintesRegistrados = true;
+    let animacao = null;
+    const botaoAnimar = document.getElementById("animar");
+    function mudarHorario(delta) {
+      const novo = Math.max(0, Math.min(seletor.options.length - 1, Number(seletor.value) + delta));
+      seletor.value = novo;
+      renderizar(novo);
+      if (!animacao) atualizarConsenso(novo);
     }
-  });
+    seletor.addEventListener("change", () => {
+      renderizar(Number(seletor.value));
+      atualizarConsenso(Number(seletor.value));
+    });
+    document.getElementById("anterior").addEventListener("click", () => mudarHorario(-1));
+    document.getElementById("proximo").addEventListener("click", () => mudarHorario(1));
+    botaoAnimar.addEventListener("click", () => {
+      if (animacao) {
+        clearInterval(animacao);
+        animacao = null;
+        botaoAnimar.textContent = "Animar";
+        atualizarConsenso(Number(seletor.value));
+      } else {
+        botaoAnimar.textContent = "Parar";
+        animacao = setInterval(() => {
+          if (Number(seletor.value) >= seletor.options.length - 1) seletor.value = 0;
+          mudarHorario(1);
+        }, 900);
+      }
+    });
+  }
 
   renderizar(inicial);
   atualizarConsenso(inicial);
-  seletor.addEventListener("change", () => atualizarConsenso(Number(seletor.value)));
 }
 
 function carregarModelo() {
@@ -1071,11 +1112,40 @@ function carregarModelo() {
 }
 document.getElementById("modelo").addEventListener("change", carregarModelo);
 document.getElementById("corrigirEstacao").addEventListener("click", () => {
+  if (!leituraEstacao && !corrigirComEstacao) {
+    document.getElementById("corrigirEstacao").textContent =
+      "Corrigir com a estação: sem leitura recente";
+    return;
+  }
   corrigirComEstacao = !corrigirComEstacao;
   document.getElementById("corrigirEstacao").textContent =
     "Corrigir com a estação: " + (corrigirComEstacao ? "ligado" : "desligado");
   const seletor = document.getElementById("horario");
   if (dadosGlobais) renderizar(Number(seletor.value));
+});
+
+const EXPLICACOES_SECAO = {
+  "Gráfico Skew-T": "A atmosfera desenhada de lado. O eixo vertical é a pressão, que cai com a altura; o horizontal é a temperatura, inclinado de propósito para as linhas de subida ficarem retas. Linha vermelha: temperatura do ar em cada nível. Linha verde: ponto de orvalho; quanto mais perto da vermelha, mais úmido, e onde encostam há nuvem. Linha amarela tracejada: o caminho da parcela que sobe da superfície. Linha ciano tracejada: a parcela corrigida pela estação. A área entre a parcela e o ambiente é o CAPE, a energia da tempestade. LCL marca a base da nuvem, LFC onde a parcela sobe sozinha e EL o topo. À direita, as barbelas mostram o vento em cada nível e a coluna ômega mostra se o modelo vê o ar subindo ou descendo.",
+  "Índices calculados": "Os números que resumem a sondagem. CAPE superfície é a energia para a parcela do chão subir; CIN é a tampa que segura; índice levantado compara a parcela com o ar em 500 hPa; água precipitável é quanta chuva a coluna pode render; LCL é a base da nuvem; LFC é onde a parcela sobe sozinha; nível de equilíbrio é o teto; altura do 0 °C manda no granizo; lapsos medem quanto esfria com a altura; cisalhamentos medem quanto o vento muda; SRH mede o giro; STP e SHIP são compostos de tornado e granizo; movimento é para onde a tempestade anda; ML usa a camada mista, MU a parcela mais instável, DCAPE é a energia da rajada; K e Total Totals são índices clássicos de pancada; ângulo crítico é o arranjo do vento perto do chão; ventos médios resumem cada camada; EHI combina energia e giro; BRN compara energia e cisalhamento. Clique num cartão para a explicação dele sozinho.",
+  "Consenso dos 3 modelos": "ECMWF, GFS e ICON calculam a mesma atmosfera de jeitos diferentes. Cada um vota se o ambiente é de pancada forte. Três votos iguais, sinal forte. Voto dividido, desconfie e olhe a tabela para ver quem discorda e em quê.",
+  "Tipo provável de risco": "Tradução dos índices para o tipo de tempo esperado: célula pulsante, multicélula, supercélula, granizo, rajada ou tornado, com o motivo embaixo.",
+  "Modelo × estação (híbrida)": "Compara a superfície que o modelo imagina com a que a estação BES mede agora. A coluna estação mostra o que acontece com CAPE, CIN e LCL se a parcela partir do ar real da cidade.",
+  "Leitura rápida": "O resumo em uma frase do que a sondagem está dizendo neste horário.",
+  "Análogos históricos — granizo e tornado": "Reservado para comparar a sondagem de hoje com sondagens de eventos passados. Sem base histórica brasileira ainda, nenhum número é inventado aqui.",
+  "Perfil vertical completo": "A atmosfera nível por nível: pressão, altura, temperatura, orvalho, umidade relativa, vento e ômega, que é o movimento vertical do ar no modelo.",
+  "Vento relativo à tempestade": "O vento que a tempestade sente entrando nela, por camada. É ele que alimenta a subida e organiza a chuva.",
+  "Camada de entrada efetiva": "A faixa de altura de onde a tempestade realmente respira, onde a parcela ainda tem energia para subir.",
+  "Hodógrafo — vento por altura": "O vento desenhado como seta para cada altura. Quanto mais longa e curvada a linha, mais giro e organização a tempestade encontra."
+};
+document.querySelectorAll("h2").forEach(h => {
+  const texto = EXPLICACOES_SECAO[h.textContent.trim()];
+  if (!texto) return;
+  h.title = "Clique para explicar esta seção";
+  const caixa = document.createElement("div");
+  caixa.className = "explicacao-secao";
+  caixa.textContent = texto;
+  h.after(caixa);
+  h.addEventListener("click", () => caixa.classList.toggle("aberta"));
 });
 carregarModelo();
 </script>
