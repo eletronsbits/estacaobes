@@ -157,7 +157,13 @@ async function enviarComando(token){
   try{
    const a=await fetch(BASE+"/estacao/atual.json").then(x=>x.json());
    const idade=a?.timestamp?Date.now()/1000-a.timestamp:999999;
-   if(idade>25){viuOffline=true;mostrarEstado("ESP reiniciando / baixando…")}
+      if(Number(a?.comando)>=novoComando&&idade<=25){
+    clearInterval(vigia);btnUpdate.disabled=false;btnUpdate.textContent="Update";
+    mostrarEstado(a.versao!==versaoAntes
+      ? "Versão "+a.versao+" confirmada."
+      : "ESP confirmou o comando e já estava na versão mais nova ("+a.versao+").");
+    carregar();
+   }else if(idade>25){viuOffline=true;mostrarEstado("ESP reiniciando / baixando…")}
    else if(a?.versao&&a.versao!==versaoAntes){
     clearInterval(vigia);btnUpdate.disabled=false;btnUpdate.textContent="Update";
     mostrarEstado("Versão "+a.versao+" confirmada.");carregar();
@@ -166,9 +172,9 @@ async function enviarComando(token){
     mostrarEstado("ESP voltou na versão "+(a?.versao||versaoAntes)+". Se era pra atualizar, pode ser cache do manifesto; tente de novo em alguns minutos.");carregar();
    }
   }catch(e){}
-  if(Date.now()-inicio>180000){
+    if(Date.now()-inicio>90000){
    clearInterval(vigia);btnUpdate.disabled=false;btnUpdate.textContent="Update";
-   mostrarEstado("Ainda sem confirmação. Confira se a estação voltou no painel.");
+   mostrarEstado("Tempo de espera encerrado. Confira a versão no painel.");
   }
  },5000);
 }
